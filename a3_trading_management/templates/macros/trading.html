@@ -266,6 +266,10 @@ function requestDeletion(doctype, name) {
 	.td-total { display:flex; justify-content:flex-end; gap:24px; margin-top:10px; font-weight:700; }
 	.td-rm { background:none; border:0; color:var(--muted); cursor:pointer; font-size:14px; }
 	.td-rm:hover { color:#b3261e; }
+	.td-mail-body { min-height:180px; max-height:45vh; overflow:auto; padding:10px 12px; border:1px solid var(--border); border-radius:8px; background:var(--surface); font-size:13.5px; line-height:1.5; }
+	.td-mail-body:focus { outline:2px solid var(--primary, #c62828); outline-offset:-1px; }
+	.td-mail-body p { margin:0 0 8px; }
+	.td-ok { color:#1b7f3b; font-size:13px; margin-top:8px; }
 </style>
 <div class="modal-overlay" id="td-view" role="dialog" aria-modal="true">
 	<div class="modal" style="width:min(960px,96vw);max-width:none">
@@ -275,6 +279,28 @@ function requestDeletion(doctype, name) {
 		</div>
 		<div class="modal__body" id="td-view-body"><div class="empty">Loading…</div></div>
 		<div class="modal__foot" id="td-view-foot"><button type="button" class="btn btn--outline" data-td-close>Close</button></div>
+	</div>
+</div>
+<div class="modal-overlay" id="td-mail" role="dialog" aria-modal="true">
+	<div class="modal" style="width:min(720px,96vw);max-width:none">
+		<div class="modal__head">
+			<div><h3 id="td-mail-title">Email</h3><div class="sub" id="td-mail-sub"></div></div>
+			<button type="button" class="modal__close" data-td-close><i class="fa-solid fa-xmark"></i></button>
+		</div>
+		<div class="modal__body">
+			<div class="form-grid">
+				<div class="field field--full"><label>To <span class="req">*</span></label><input id="td-mail-to" type="text" autocomplete="off" placeholder="name@company.com, another@company.com"></div>
+				<div class="field field--full"><label>CC</label><input id="td-mail-cc" type="text" autocomplete="off"></div>
+				<div class="field field--full"><label>Subject <span class="req">*</span></label><input id="td-mail-subject" type="text" autocomplete="off"></div>
+				<div class="field field--full"><label>Message</label><div id="td-mail-body" class="td-mail-body" contenteditable="true"></div></div>
+			</div>
+			<div class="muted" id="td-mail-attach" style="font-size:12.5px;margin-top:10px"></div>
+			<div class="td-err" id="td-mail-err"></div>
+		</div>
+		<div class="modal__foot">
+			<button type="button" class="btn btn--outline" data-td-close>Cancel</button>
+			<button type="button" class="btn btn--primary" id="td-mail-send"><i class="fa-solid fa-paper-plane"></i> Send</button>
+		</div>
 	</div>
 </div>
 <div class="modal-overlay" id="td-new" role="dialog" aria-modal="true">
@@ -320,12 +346,17 @@ function requestDeletion(doctype, name) {
 	function dateLabel(v) { if (!v) return "—"; var d = new Date(v); return isNaN(d) ? v : d.toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" }); }
 	function show(id) { var m = document.getElementById(id); m.classList.add("is-open"); document.body.style.overflow = "hidden"; }
 	function hide(id) { var m = document.getElementById(id); m.classList.remove("is-open"); document.body.style.overflow = ""; }
-	["td-view", "td-new"].forEach(function (id) {
+	["td-view", "td-new", "td-mail"].forEach(function (id) {
 		var m = document.getElementById(id);
 		m.querySelectorAll("[data-td-close]").forEach(function (b) { b.addEventListener("click", function () { hide(id); }); });
 		m.addEventListener("click", function (e) { if (e.target === m) hide(id); });
 	});
-	document.addEventListener("keydown", function (e) { if (e.key === "Escape") { hide("td-view"); hide("td-new"); } });
+	document.addEventListener("keydown", function (e) {
+		if (e.key !== "Escape") return;
+		// Escape closes the email pop-up first, leaving the document open behind it.
+		if (document.getElementById("td-mail").classList.contains("is-open")) { hide("td-mail"); document.body.style.overflow = "hidden"; return; }
+		hide("td-view"); hide("td-new");
+	});
 
 	// ---------------------------------------------------------- viewer
 	var HEAD_LABELS = { transaction_date: "Date", schedule_date: "Required by", posting_date: "Date", due_date: "Due", valid_till: "Valid till", delivery_date: "Delivery date", net_total: "Net", taxes_and_charges: "Tax template", total_taxes_and_charges: "VAT", grand_total: "Total incl. VAT", outstanding_amount: "Outstanding", per_received: "Received %", per_billed: "Billed %", per_delivered: "Delivered %", material_request_type: "Type", payment_type: "Type", party_type: "Party type", mode_of_payment: "Mode", paid_from: "From account", paid_to: "To account", paid_amount: "Paid", received_amount: "Received", reference_no: "Reference", voucher_type: "Type", total_debit: "Total debit", total_credit: "Total credit", user_remark: "Remark", custom_trailer_serial: "Trailer serial", custom_chassis_number: "Chassis", remarks: "Remarks", custom_approval_hold: "On hold", custom_hold_reason: "Hold reason" };
@@ -441,6 +472,11 @@ function requestDeletion(doctype, name) {
 				'<div style="overflow-x:auto"><table class="td-lines"><thead><tr>' + th + '</tr></thead><tbody>' + (rows || '<tr><td colspan="' + cols.length + '" class="muted">No lines</td></tr>') + '</tbody></table></div>' +
 				'<div class="td-err" id="td-view-err"></div>';
 			var foot = document.getElementById("td-view-foot");
+			// Email only for a reader allowed to email this document.
+			if (d.can_email && EMAILABLE.indexOf(doctype) >= 0 && !document.getElementById("td-email-doc")) {
+				foot.insertAdjacentHTML("afterbegin", '<button type="button" class="btn btn--outline" id="td-email-doc"><i class="fa-solid fa-envelope"></i> Email</button>');
+				document.getElementById("td-email-doc").addEventListener("click", function () { openMail(doctype, name); });
+			}
 			// Editing happens on the summary, so a document open for edits starts there.
 			if (edit) tdTab("details");
 			if (opts.print && !printable) foot.insertAdjacentHTML("afterbegin", '<a class="btn btn--outline" href="' + opts.print + '" target="_blank" rel="noopener"><i class="fa-solid fa-print"></i> Print</a>');
@@ -468,6 +504,56 @@ function requestDeletion(doctype, name) {
 			}
 		}).catch(function (e) { document.querySelector('#td-view-body [data-td-pane="details"]').innerHTML = '<div class="td-err" style="display:block">' + esc(errText(e)) + '</div>'; });
 	};
+	// ---------------------------------------------------------- email
+	// Documents sent to a customer or supplier; the pop-up opens pre-filled from
+	// the doctype's Email Template and sends the document's PDF with it.
+	var EMAILABLE = ["Quotation", "Sales Order", "Delivery Note", "Sales Invoice", "Purchase Order", "Purchase Receipt", "Purchase Invoice", "Payment Entry"];
+	var MAIL_API = "a3_trading_management.api.document_email.";
+	var MAIL = null;
+	function mailErr(text) { var e = document.getElementById("td-mail-err"); e.textContent = text || ""; e.style.display = text ? "block" : "none"; }
+	function openMail(doctype, name) {
+		MAIL = { doctype: doctype, name: name };
+		document.getElementById("td-mail-title").textContent = "Email " + name;
+		document.getElementById("td-mail-sub").textContent = doctype;
+		["to", "cc", "subject"].forEach(function (k) { document.getElementById("td-mail-" + k).value = ""; });
+		document.getElementById("td-mail-body").innerHTML = '<div class="empty">Loading…</div>';
+		document.getElementById("td-mail-attach").innerHTML = "";
+		var send = document.getElementById("td-mail-send");
+		send.disabled = true; send.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Send';
+		mailErr("");
+		show("td-mail");
+		call(MAIL_API + "get_email_draft", { doctype: doctype, name: name }).then(function (d) {
+			document.getElementById("td-mail-to").value = d.recipients || "";
+			document.getElementById("td-mail-subject").value = d.subject || "";
+			document.getElementById("td-mail-body").innerHTML = d.message || "";
+			document.getElementById("td-mail-attach").innerHTML = '<i class="fa-solid fa-paperclip"></i> ' + esc(name) + ".pdf (" + esc(d.print_format) + ") will be attached" +
+				(d.sender ? " · sent from <b>" + esc(d.sender) + "</b>" : "");
+			send.disabled = false;
+			(d.recipients ? document.getElementById("td-mail-subject") : document.getElementById("td-mail-to")).focus();
+		}).catch(function (e) { document.getElementById("td-mail-body").innerHTML = ""; mailErr(errText(e)); });
+	}
+	document.getElementById("td-mail-send").addEventListener("click", function () {
+		if (!MAIL) return;
+		var to = document.getElementById("td-mail-to").value.trim();
+		if (!to) { mailErr("Enter at least one email address."); document.getElementById("td-mail-to").focus(); return; }
+		var b = this; b.disabled = true; b.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Sending…';
+		mailErr("");
+		call(MAIL_API + "send_document_email", {
+			doctype: MAIL.doctype, name: MAIL.name, recipients: to,
+			cc: document.getElementById("td-mail-cc").value.trim(),
+			subject: document.getElementById("td-mail-subject").value.trim(),
+			message: document.getElementById("td-mail-body").innerHTML
+		}).then(function (r) {
+			b.innerHTML = '<i class="fa-solid fa-check"></i> ' + (r.status === "Sent" ? "Sent" : "Queued");
+			document.getElementById("td-mail-attach").insertAdjacentHTML("afterend",
+				'<div class="td-ok" id="td-mail-ok">' + (r.status === "Sent" ? "Email sent to " : "Email queued for ") + esc(r.recipients.join(", ")) + ".</div>");
+			setTimeout(function () { var ok = document.getElementById("td-mail-ok"); if (ok) ok.remove(); hide("td-mail"); document.body.style.overflow = "hidden"; }, 1600);
+		}).catch(function (e) {
+			mailErr(errText(e));
+			b.disabled = false; b.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Send';
+		});
+	});
+
 	function tdTab(which) {
 		document.querySelectorAll("#td-view-body [data-td-tab]").forEach(function (b) { b.classList.toggle("is-on", b.getAttribute("data-td-tab") === which); });
 		document.querySelectorAll("#td-view-body [data-td-pane]").forEach(function (p) { p.hidden = p.getAttribute("data-td-pane") !== which; });

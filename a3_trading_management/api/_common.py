@@ -216,6 +216,7 @@ def get_document(doctype, name):
 		"party_name": doc.get(spec.get("party_name")) if spec.get("party_name") else None,
 		"currency": doc.get("currency") or _currency(),
 		"head": head, "lines": lines, "editable": doc.docstatus == 0,
+		"can_email": doc.docstatus < 2 and bool(frappe.has_permission(doctype, "email", doc=doc)),
 	}
 
 

@@ -39,6 +39,8 @@ doctype_js = {
 # answer. The auth hook runs on every request once the user is known.
 auth_hooks = ["a3_trading_management.integrations.supervisor.block_portal_api"]
 after_request = ["a3_trading_management.integrations.supervisor.scrub_portal_response"]
+# Fix Message-Id / Reply-To headers that make Microsoft 365 silently drop ERP emails.
+make_email_body_message = ["a3_trading_management.integrations.email_headers.clean_headers"]
 # The Item form's stock levels carry valuation rates; dropped for a Supervisor.
 override_whitelisted_methods = {
 	"erpnext.stock.dashboard.item_dashboard.get_data":
