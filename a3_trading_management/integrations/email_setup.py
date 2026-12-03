@@ -1,22 +1,26 @@
 """Outgoing email setup for Redlines: Microsoft 365 (info@redlines.ae, OAuth) + Etisalat.
 
 Idempotent — safe to run on any site (local or production) and to re-run.
+Runs automatically on `bench migrate` (patch setup_email_integration), or by hand:
 
-Usage (on the target server):
-    export ETISALAT_PASSWORD='...'        # optional: skip to leave password unchanged
-    export M365_CLIENT_SECRET='...'       # optional: skip to leave secret unchanged
     bench --site <site> execute a3_trading_management.integrations.email_setup.setup
 
-The site's public URL (host_name in site_config) must be set first; the printed
-Redirect URI has to be added in Entra > App registrations > Redlines ERP > Authentication.
-After running, open Email Account "Redlines Trading" and click "Authorize API Access".
+Secrets are optional; each is read from an environment variable or site_config key
+and, when absent, left unchanged (enter it later in the form instead):
+    M365_CLIENT_SECRET / m365_client_secret   -> Connected App "Microsoft 365" > Client Secret
+    ETISALAT_PASSWORD  / etisalat_password    -> Email Account "Redlines Etisalat" > Password
+
+The Redirect URI is built from the site's host_name, so set host_name (https) first, or
+re-save the Connected App after setting it. Add the printed Redirect URI in Entra >
+App registrations > Redlines ERP > Authentication, then open Email Account
+"Redlines Trading" and click "Authorize API Access", signing in as info@redlines.ae.
 """
 
 import os
 
 import frappe
 from frappe.integrations.doctype.connected_app.connected_app import has_token
-from frappe.integrations.utils import make_get_request
+from frappe.utils.password import get_decrypted_password
 
 M365_TENANT_ID = "a13d6d3a-0eeb-414a-bba2-7898ae48d8cf"
 M365_CLIENT_ID = "4cfb49dd-fe7a-4403-bb79-739908f4338f"
@@ -43,23 +47,27 @@ def setup():
 	print("Next: add the Redirect URI in Entra, then Email Account 'Redlines Trading' > Authorize API Access")
 
 
-def _connected_app():
-	oid = f"https://login.microsoftonline.com/{M365_TENANT_ID}/v2.0/.well-known/openid-configuration"
-	cfg = make_get_request(oid)
+def _secret(env_key):
+	return os.environ.get(env_key) or frappe.conf.get(env_key.lower())
 
+
+def _connected_app():
+	# Microsoft's endpoints are fixed per tenant; written out rather than fetched so
+	# the setup needs no network access (it runs inside `bench migrate`).
+	base = f"https://login.microsoftonline.com/{M365_TENANT_ID}"
 	name = frappe.db.get_value("Connected App", {"provider_name": M365_PROVIDER})
 	app = frappe.get_doc("Connected App", name) if name else frappe.new_doc("Connected App")
 	app.update(
 		{
 			"provider_name": M365_PROVIDER,
-			"openid_configuration": oid,
+			"openid_configuration": f"{base}/v2.0/.well-known/openid-configuration",
 			"client_id": M365_CLIENT_ID,
-			"authorization_uri": cfg["authorization_endpoint"],
-			"token_uri": cfg["token_endpoint"],
-			"userinfo_uri": cfg.get("userinfo_endpoint"),
+			"authorization_uri": f"{base}/oauth2/v2.0/authorize",
+			"token_uri": f"{base}/oauth2/v2.0/token",
+			"userinfo_uri": "https://graph.microsoft.com/oidc/userinfo",
 		}
 	)
-	if secret := os.environ.get("M365_CLIENT_SECRET"):
+	if secret := _secret("M365_CLIENT_SECRET"):
 		app.client_secret = secret
 	app.set("scopes", [{"scope": s} for s in M365_SCOPES])
 	app.save(ignore_permissions=True)
@@ -96,9 +104,17 @@ def _etisalat_account():
 		"default_outgoing": 0,
 		"always_bcc": "redline@emirates.net.ae",
 	}
-	if pwd := os.environ.get("ETISALAT_PASSWORD"):
+	name = "Redlines Etisalat"
+	if pwd := _secret("ETISALAT_PASSWORD"):
 		values["password"] = pwd
-	_upsert_email_account("Redlines Etisalat", values)
+	elif not (
+		frappe.db.exists("Email Account", name)
+		and get_decrypted_password("Email Account", name, "password", raise_exception=False)
+	):
+		# No password yet: create it switched off. Enter the password in the form,
+		# then tick Enable Outgoing.
+		values["enable_outgoing"] = 0
+	_upsert_email_account(name, values)
 
 
 def _upsert_email_account(name, values):
@@ -113,6 +129,9 @@ def _upsert_email_account(name, values):
 			**values,
 		}
 	)
+	# Only one account may be the default sender.
+	if doc.default_outgoing:
+		frappe.db.set_value("Email Account", {"name": ["!=", name], "default_outgoing": 1}, "default_outgoing", 0)
 	# Frappe tests the SMTP login when saving an existing OAuth account, which fails
 	# until "Authorize API Access" has been done — update fields directly in that case.
 	if exists and doc.auth_method == "OAuth" and not has_token(doc.connected_app, doc.connected_user):
