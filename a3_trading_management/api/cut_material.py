@@ -91,9 +91,12 @@ def pick_batches(item_code, warehouse, qty, taken=None):
 
 
 def split_receipt_rows(doc, method=None):
-	"""Purchase Receipt / Purchase Invoice (update stock) before_validate: a row of
-	n pieces of a cut item becomes n rows of one piece, one batch each."""
+	"""Purchase Receipt / Purchase Invoice (update stock) / Material Receipt
+	before_validate: a row of n pieces of a cut item becomes n rows of one piece,
+	one batch each."""
 	if doc.doctype == "Purchase Invoice" and not cint(doc.get("update_stock")):
+		return
+	if doc.doctype == "Stock Entry" and (doc.purpose or doc.stock_entry_type) != "Material Receipt":
 		return
 	if doc.docstatus != 0 or doc.get("is_return"):
 		return

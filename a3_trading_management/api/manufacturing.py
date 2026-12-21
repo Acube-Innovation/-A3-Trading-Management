@@ -1518,43 +1518,38 @@ def advance_stage(name, notes=None, sheet_choices=None, allow_shortage=0):
         frappe.throw(_("Work order is already at the final stage"))
 
     nxt = STAGES[idx + 1]
-    cut_later = False
+    hard = []
     if cur == STAGES[0]:
-        # Production starts only when all the material is there, counting what
-        # other work orders already in production will use -- unless the user
-        # chose "Continue with negative stock" in the shortage pop-up. Batch items
-        # (channels, sheets, tubes) have no batch to take from until bought: the job
-        # still starts, and may be delivered, but what it lacks is owed (shown as
-        # negative stock) and issued when received. Sheet rows it lacks are
-        # cut automatically from the first sheets received (sheet_cut.settle);
-        # the other sheet rows are cut now as usual.
+        # A shortage never stops production: the user is told and chooses "Continue
+        # with negative stock" (or raises a request). Batch items (channels, sheets,
+        # tubes) have no batch to take from until received: what the job lacks is
+        # owed (shown as negative stock) and issued when received.
         short = _shortages(wo, reserve=True)
         if short and cint(allow_shortage):
             hard = _blocking(short, all_rows=False)
             line = _("Started short (stock will go negative): {0}").format(
                 ", ".join("{0} {1} {2}".format(r["item_name"], r["short"], r["uom"] or "") for r in short))
-            if hard:
-                line += ". " + _("Owed batch items, issued when received: {0}").format(
-                    ", ".join(r["item_name"] for r in hard))
-                cut_later = True
             notes = (notes + " | " + line) if notes else line
         elif short:
             frappe.throw(_("Not enough material to start this work order (after what other work orders in "
                            "production need). Receive it first, then move it to Fabrication.")
                          + "<br><br>" + _shortage_text(short), title=_("Material short"))
-    if cut_later:
-        from a3_trading_management.api.sheet_cut import plan_doc, start_owed
+    if cur == STAGES[0] or nxt == "Delivery":
+        # Sheets are cut leaving Material (or at Delivery, for a job never cut);
+        # a sheet that cannot be cut from the stock there is owed.
+        from a3_trading_management.api.sheet_cut import plan_doc, settle_work_order, start_owed
 
-        if not plan_doc(wo.get("custom_sheet_plan"))["cut"]:
-            start_owed(wo, sheet_choices, [r["item_code"] for r in hard])
-    else:
-        _sheet_material(wo, cur, nxt, sheet_choices)
-    if nxt == "Delivery":
-        # Cut owed sheet now if it has come in; what is still missing does not
-        # stop the trailer -- it stays owed and is settled when bought.
-        from a3_trading_management.api.sheet_cut import settle_work_order
-
-        settle_work_order(wo)
+        pd = plan_doc(wo.get("custom_sheet_plan"))
+        owed = []
+        if not pd["cut"] and not pd["pending"]:
+            owed = start_owed(wo, sheet_choices or pd["choices"], [r["item_code"] for r in hard])
+        names = list(dict.fromkeys([r["item_name"] for r in hard] + [r.item_name or r.item_code for r in owed]))
+        if names:
+            line = _("Owed batch items, issued when received: {0}").format(", ".join(names))
+            notes = (notes + " | " + line) if notes else line
+        if nxt == "Delivery":
+            # Cut owed sheet now if it has come in; the rest stays owed.
+            settle_work_order(wo)
     if cur == "QC":
         # Leaving QC is the QC sign-off: it lands on the Quality screen's list,
         # and a failed inspection holds the trailer back.
@@ -1577,32 +1572,6 @@ def advance_stage(name, notes=None, sheet_choices=None, allow_shortage=0):
     detail = get_work_order(name)
     detail.update(result)
     return detail
-
-
-def _sheet_material(wo, cur, nxt, sheet_choices):
-    """Sheets are cut as the work order leaves its first stage (Material): the
-    user's choice per sheet row (leftover / new sheet / both) is checked, the
-    pieces are cut and kept for this work order. A work order already past
-    Material when this came in is asked at Delivery instead, as before."""
-    from a3_trading_management.api.sheet_cut import check_plan, cut_for_work_order, needs, plan_doc
-
-    if not (cur == STAGES[0] or nxt == "Delivery"):
-        return
-    pd = plan_doc(wo.get("custom_sheet_plan"))
-    if pd["cut"] or not needs(wo):
-        return
-    choices = check_plan(wo, sheet_choices if sheet_choices else pd["choices"])
-    if cur == STAGES[0]:
-        used = cut_for_work_order(wo, choices)
-        wo.custom_sheet_plan = json.dumps({"choices": choices, "cut": [list(u) for u in used]})
-        return
-    # Late path (already past Material): try the cuts, undo, cut for real at Manufacture.
-    frappe.db.savepoint("sheet_dry_run")
-    try:
-        cut_for_work_order(wo, choices)
-    finally:
-        frappe.db.rollback(save_point="sheet_dry_run")
-    wo.custom_sheet_plan = json.dumps({"choices": choices, "cut": []})
 
 
 def _check_unbatched(wo):
@@ -1821,6 +1790,7 @@ def _post_manufacture(wo):
         from a3_trading_management.api.owed_stock import trim_to_stock
 
         late = trim_to_stock(se)
+        _allow_unpriced(se)
         # make_stock_entry sets `purpose` but not `stock_entry_type`, which is the
         # mandatory field on Stock Entry — without it the entry never posts and the
         # work order silently completes with nothing in the warehouse.
@@ -1845,6 +1815,17 @@ def _post_manufacture(wo):
         frappe.log_error(frappe.get_traceback(), "Manufacturing: Manufacture Stock Entry failed")
 
     return {"stock_entry": stock_entry, "stock_warning": warning, "owed_note": owed_note}
+
+
+def _allow_unpriced(se):
+    """Material never bought or priced in the system has no valuation rate, and
+    ERPNext would refuse the whole entry: let just those rows go out at zero."""
+    from erpnext.stock.stock_ledger import get_valuation_rate
+
+    for d in se.items:
+        if d.s_warehouse and not d.get("batch_no") and not flt(get_valuation_rate(
+                d.item_code, d.s_warehouse, "Stock Entry", se.name, company=se.company, raise_error_if_no_rate=False)):
+            d.allow_zero_valuation_rate = 1
 
 
 def _cut_or_owe(wo, pd):

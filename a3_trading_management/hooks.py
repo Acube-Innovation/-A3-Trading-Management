@@ -172,6 +172,8 @@ doc_events = {
 	"Stock Entry": {
 		"before_validate": [
 			"a3_trading_management.serial_control.set_stock_entry_type",
+			# A Material Receipt of n sheets or bars is n batches, as on a purchase.
+			"a3_trading_management.api.cut_material.split_receipt_rows",
 			# Cut material: take the shortest piece long enough when none is chosen.
 			"a3_trading_management.api.cut_material.apply_best_fit",
 			# Sheets: only whole pieces leave a batch; sizes are cut at production (work order).

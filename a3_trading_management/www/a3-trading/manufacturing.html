@@ -875,13 +875,12 @@
 	}
 
 	// ---- material short pop-up ---------------------------------------------
-	var shortModal = document.getElementById("short-modal"), SHORT_BATCH = false;
+	var shortModal = document.getElementById("short-modal");
 	function fmtQ(v) { return (Math.round(Number(v || 0) * 1000) / 1000).toLocaleString(); }
 	function openShort(res) {
 		var rows = res.rows || [];
 		document.getElementById("short-sub").textContent = current + " — " + rows.length + " item" + (rows.length === 1 ? "" : "s") + " short to start fabrication";
 		var hasBatch = rows.some(function (r) { return r.batch; });
-		SHORT_BATCH = hasBatch;
 		var html = '<div style="overflow-x:auto"><table class="table"><thead><tr><th>Item</th><th class="num">Needs</th><th class="num">Free</th><th class="num">Short</th><th>Already requested</th></tr></thead><tbody>' +
 			rows.map(function (r) {
 				return "<tr><td>" + esc(r.item_name) + (r.batch ? ' <span title="Batch item: cannot go negative">🔒</span>' : "") +
@@ -1044,7 +1043,7 @@
 	}
 	// What the choice would do, as sketches: each piece cut from, with the new cuts in red.
 	function sheetPreview(r, src, lefts) {
-		if (!src) return "";
+		if (!src || src === "owed") return "";
 		var L = Number(r.length), W = Number(r.width), used = [], left = r.pieces, n;
 		function take(p, label, kind) {
 			var cut = (p.cutouts || []).slice(), mine = [], spot;
@@ -1075,7 +1074,7 @@
 					'<span class="muted">Back to stock as one leftover' + (u.qty > 1 ? " per sheet" : "") + ': ' + Number(before - area).toLocaleString() + " cm²</span></div></div>";
 			}).join("") + "</div>" +
 			(short > 0 || left > 0 ? '<div class="mfg-warn">' + (short || left) + " of " + r.pieces + " piece" + (r.pieces === 1 ? "" : "s") +
-				" do not fit in " + (src === "leftover" ? "the leftovers ticked. Tick more, or choose leftover + new sheet." : "the stock.") + "</div>" : "") +
+				" do not fit in " + (src === "leftover" ? "the leftovers ticked. Tick more, or choose leftover + new sheet; otherwise the whole row is owed." : "the stock, so the whole row will be owed.") + "</div>" : "") +
 			'<div class="muted" style="font-size:11px;margin-top:4px"><span class="sh-key" style="background:#ec2e5d"></span> this cut &nbsp; <span class="sh-key" style="background:#fff;border:1px solid #9aa7b4"></span> cut before &nbsp; <span class="sh-key" style="background:rgba(154,167,180,.35)"></span> sheet left</div></div>';
 	}
 	function refreshPreview(box) {
@@ -1092,8 +1091,8 @@
 		document.getElementById("sheet-sub").textContent = (atStart ? "The sheet is cut now, as the work order moves on to fabrication; the pieces are kept for this work order. " : "") +
 			"Choose where each piece comes from: a leftover, a new sheet, or leftovers first and the rest from a new sheet. Every leftover goes back to stock as one piece, whatever its shape.";
 		document.getElementById("sheet-body").innerHTML = rows.map(function (r, i) {
-			var has = r.leftovers.length > 0, sheets = r.full_sheets > 0, owe = !!(ALLOW_SHORT && atStart && (r.short || (SHORT_BATCH && !sheets)));
-			var src = (r.choice && r.choice.source) || (owe && (r.short || !has) ? "owed" : (has ? "mixed" : "new"));
+			var has = r.leftovers.length > 0, sheets = r.full_sheets > 0;
+			var src = (r.choice && r.choice.source) || (r.short || (!has && !sheets) ? "owed" : has ? (sheets ? "mixed" : "leftover") : "new");
 			var picked = (r.choice && r.choice.leftovers) || r.leftovers.map(function (l) { return l.batch_no; });
 			function opt(v, label, ok) {
 				return '<label class="' + (ok ? "" : "off") + '"><input type="radio" name="sh-src-' + i + '" value="' + v + '"' + (src === v && ok ? " checked" : "") + (ok ? "" : " disabled") + "> " + label + "</label>";
@@ -1104,13 +1103,13 @@
 				'<div class="muted" style="font-size:12px">' + esc(r.warehouse) + " · " + r.full_sheets + " full sheet" + (r.full_sheets === 1 ? "" : "s") + " (" + r.sheet_length + "×" + r.sheet_width + " cm) · " +
 				r.leftovers.length + " leftover" + (r.leftovers.length === 1 ? "" : "s") + " this size fits in</div></div>" +
 				'<div class="sh-opts">' + opt("leftover", "Leftover only", has) + opt("new", "New sheet", sheets) + opt("mixed", "Leftover + balance from new sheet", has && sheets) +
-				(owe ? opt("owed", "Owe it (−" + (r.sheets_needed || 1) + " sheet" + ((r.sheets_needed || 1) === 1 ? "" : "s") + ") — cut from the first sheet bought", true) : "") + "</div>" +
+				opt("owed", "Owe it (−" + (r.sheets_needed || 1) + " sheet" + ((r.sheets_needed || 1) === 1 ? "" : "s") + ") — cut from the first sheet received", true) + "</div>" +
 				(has ? '<div class="sh-left">' + r.leftovers.map(function (l) {
 					return '<label title="' + esc(l.batch_no) + '"><input type="checkbox" value="' + esc(l.batch_no) + '"' + (picked.indexOf(l.batch_no) >= 0 ? " checked" : "") + ">" +
 						sheetSvg(l, 80) + "<span>" + esc(l.batch_no) + "<br><span class=\"muted\">" + Number(l.qty).toLocaleString() + " cm² left</span></span></label>";
 				}).join("") + "</div>" : '<div class="muted" style="font-size:12px">No leftover this size fits in.</div>') +
 				'<div class="sh-prev-wrap"></div>' +
-				(!has && !sheets ? '<div class="mfg-warn">No sheet or leftover in stock for this size.' + (owe ? " Choose “Owe it”: it shows as negative stock and is cut when the sheet is received." : "") + '</div>' : "") + "</div>";
+				(!has && !sheets ? '<div class="mfg-warn">No sheet or leftover in stock for this size. Owe it: it shows as negative stock and is cut when the sheet is received.</div>' : "") + "</div>";
 		}).join("");
 		sheetModal.querySelectorAll(".sh-row").forEach(refreshPreview);
 		sheetModal.classList.add("is-open"); document.body.style.overflow = "hidden";

@@ -390,9 +390,9 @@ def reserved_pieces(exclude_wo=None):
 	return out
 
 
-def check_plan(wo, plan, allow_owed=False):
+def check_plan(wo, plan):
 	"""Every sheet row has a choice, and leftovers-only rows have enough leftovers.
-	With `allow_owed` (started short), a row may be "owed": cut when received.
+	A row may be "owed": cut when the sheet is received.
 	Returns the plan as stored, or throws."""
 	rows = needs(wo)
 	if not rows:
@@ -406,7 +406,7 @@ def check_plan(wo, plan, allow_owed=False):
 		)
 	for r in rows:
 		c = plan[r.row]
-		if c.get("source") == "owed" and allow_owed:
+		if c.get("source") == "owed":
 			continue
 		if c.get("source") not in SOURCES:
 			frappe.throw(_("{0}: choose leftover, new sheet or both").format(r.item_name))
@@ -520,9 +520,9 @@ def owed_rows(wo):
 
 
 def start_owed(wo, sheet_choices, short_items):
-	"""Leaving Material short of batch stock: rows chosen "owed" (or, with no
-	choice given, rows of an item that is short) are owed; the others are cut now.
-	Sets wo.custom_sheet_plan; returns the owed rows."""
+	"""Cut the work order's sheet rows as chosen. A row chosen "owed" (or, with no
+	choice given, of an item that is short), or that the stock cannot be cut for,
+	is owed. Sets wo.custom_sheet_plan; returns the owed rows."""
 	rows = needs(wo)
 	if not rows:
 		return []
@@ -534,15 +534,22 @@ def start_owed(wo, sheet_choices, short_items):
 		if not c:
 			c = {"row": r.row, "source": "owed" if r.item_code in short_items else "new", "leftovers": []}
 		choices.append({"row": r.row, "source": c.get("source"), "leftovers": list(c.get("leftovers") or [])})
-	choices = check_plan(wo, choices, allow_owed=True)
-	owed = [c["row"] for c in choices if c["source"] == "owed"]
-	now = {c["row"] for c in choices if c["source"] != "owed"}
-	for c in choices:
-		if c["source"] == "owed":
-			c["source"] = "new"   # what the receipt cuts it from: the first sheet in
-	used = cut_for_work_order(wo, choices, only=now) if now else []
+	choices = check_plan(wo, choices)
 	pd = plan_doc(wo.get("custom_sheet_plan"))
-	pd.update({"choices": choices, "cut": [list(u) for u in used], "pending": owed})
+	owed = []
+	for c in choices:
+		if c["source"] != "owed":
+			frappe.db.savepoint("sheet_start")
+			try:
+				pd["cut"] += [list(u) for u in cut_for_work_order(wo, choices, only={c["row"]})]
+				wo.custom_sheet_plan = json.dumps(pd)   # so _cut_here sees pieces cut so far
+				continue
+			except frappe.ValidationError:
+				frappe.db.rollback(save_point="sheet_start")
+				frappe.clear_messages()
+		owed.append(c["row"])
+		c.update({"source": "new", "leftovers": []})   # cut from the first sheet received
+	pd.update({"choices": choices, "pending": owed})
 	wo.custom_sheet_plan = json.dumps(pd)
 	return [r for r in rows if r.row in owed]
 
@@ -789,8 +796,8 @@ def sheet_needs(work_order):
 	wo = frappe.get_doc("Work Order", work_order)
 	wo.check_permission("read")
 	pd = plan_doc(wo.get("custom_sheet_plan"))
-	if pd["cut"]:
-		return []   # already cut at the first stage
+	if pd["cut"] or pd["pending"]:
+		return []   # already cut, or owed, at the first stage
 	saved = _plan(pd["choices"])
 	short = set()
 	if (wo.custom_production_stage or "Material") == "Material":
