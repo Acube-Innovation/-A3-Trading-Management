@@ -197,13 +197,42 @@ def reserve_serial(sales_order, serial):
 
 
 @frappe.whitelist()
-def build_for_order(sales_order, item_code, qty=1):
+def get_build_options(sales_order):
+	"""What the Build pop-up offers: the order's items with units still to build,
+	each with its BOMs, and the work orders already raised for it."""
+	frappe.has_permission("Work Order", "create", throw=True)
+	from a3_trading_management.api.manufacturing import get_item_boms, so_build_balance
+
+	so = frappe.get_doc("Sales Order", sales_order)
+	so.check_permission("read")
+	items = []
+	for code in dict.fromkeys(d.item_code for d in so.items):
+		if not frappe.get_cached_value("Item", code, "is_stock_item"):
+			continue
+		left = so_build_balance(so.name, code)[3]
+		if left > 0:
+			items.append({"item_code": code, "item_name": frappe.get_cached_value("Item", code, "item_name") or code,
+			              "left": left, **get_item_boms(code)})
+	# What can be built now comes first.
+	items.sort(key=lambda i: not i["boms"])
+	return {
+		"customer_name": so.customer_name or so.customer,
+		"delivery_date": str(so.delivery_date or ""),
+		"items": items,
+		"work_orders": frappe.get_all("Work Order", filters={"sales_order": so.name, "docstatus": ["<", 2]},
+		                              fields=["name", "qty", "custom_production_stage as stage"], order_by="creation asc"),
+	}
+
+
+@frappe.whitelist()
+def build_for_order(sales_order, item_code, qty=1, bom=None, expected_delivery_date=None, description=None):
 	"""No trailer in stock: raise a work order for this order. It mints the serials
 	now and hands them to the order when the build completes."""
 	frappe.has_permission("Work Order", "create", throw=True)
 	from a3_trading_management.api.manufacturing import create_work_order
 
-	result = create_work_order(item=item_code, qty=qty, sales_order=sales_order)
+	result = create_work_order(item=item_code, qty=qty, sales_order=sales_order, bom=bom,
+	                           expected_delivery_date=expected_delivery_date, description=description)
 	frappe.db.commit()
 	return {"work_order": result["name"]}
 

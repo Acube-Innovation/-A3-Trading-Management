@@ -85,6 +85,7 @@
 {{ call_method_js() }}
 {{ sup_kit() }}
 {% include "templates/includes/so_invoice.html" %}
+{% include "templates/includes/build_order.html" %}
 <script>
 var FREE_SERIALS = {{ available | tojson }};
 function submitSO(name) {
@@ -115,14 +116,6 @@ function fromStock(so) {
 		tradingAction("a3_trading_management.api.selling.dispatch_from_stock", { sales_order: so },
 			"Delivery Note drafted from stock — submit it on Delivery Notes.");
 	}).catch(function (e) { alert((e && e.message) || "Could not check the stock."); });
-}
-function build(so) {
-	var item = prompt("Raise a work order to build a trailer for " + so + ".\nTrailer item code:");
-	if (!item) return;
-	var qty = prompt("How many?", "1");
-	if (!qty) return;
-	tradingAction("a3_trading_management.api.selling.build_for_order",
-		{ sales_order: so, item_code: item, qty: qty }, "Work order raised — serials issued; they will be reserved to this order when built.");
 }
 </script>
 {{ doc_modals() }}

@@ -1,0 +1,80 @@
+{#- "Build for a Sales Order": a work order against a confirmed order, from the
+    items it still needs built. Only the basics are asked; the rest is edited on
+    the Manufacturing screen, which opens on the new work order.
+    Needs call_method_js() and sup_kit(). Open with build(name). -#}
+<div class="modal-overlay" id="bo-modal" role="dialog" aria-modal="true">
+	<div class="modal" style="max-width:640px">
+		<div class="modal__head">
+			<div><h3>Create Work Order</h3><div class="sub" id="bo-sub"></div></div>
+			<button type="button" class="modal__close" data-sk-close><i class="fa-solid fa-xmark"></i></button>
+		</div>
+		<div class="modal__body">
+			<div id="bo-made" style="font-size:13px;margin-bottom:10px"></div>
+			<div class="form-grid" id="bo-form">
+				<div class="field field--full"><label for="bo-item">Item to build <span class="req">*</span></label><select id="bo-item"></select></div>
+				<div class="field"><label for="bo-qty">Quantity <span class="req">*</span></label><input type="number" id="bo-qty" min="1" step="1"></div>
+				<div class="field"><label for="bo-date">Target delivery</label><input type="date" id="bo-date"></div>
+				<div class="field field--full"><label for="bo-bom">BOM <span class="req">*</span></label><select id="bo-bom"></select>
+					<div class="muted" id="bo-nobom" style="font-size:12.5px;margin-top:4px;display:none">No BOM yet. <a href="#" id="bo-newbom" target="_top">Create one</a> to build this item.</div></div>
+				<div class="field field--full"><label for="bo-spec">Specification / notes for the floor</label><textarea id="bo-spec" rows="2" placeholder="Colour, axles, options…"></textarea></div>
+			</div>
+			<div class="sk-err" id="bo-err"></div>
+		</div>
+		<div class="modal__foot">
+			<button type="button" class="btn btn--outline" data-sk-close>Cancel</button>
+			<button type="button" class="btn btn--primary" id="bo-save"><i class="fa-solid fa-check"></i> Create Work Order</button>
+		</div>
+	</div>
+</div>
+<script>
+(function () {
+	var API = "a3_trading_management.api.selling.", current = null, items = [];
+	function byId(id) { return document.getElementById(id); }
+	function err(m) { var e = byId("bo-err"); e.textContent = m || ""; e.style.display = m ? "block" : "none"; }
+	function item() { return items[byId("bo-item").selectedIndex]; }
+	function pick() {
+		var it = item(); if (!it) return;
+		byId("bo-qty").max = it.left; byId("bo-qty").value = 1;   // each unit takes a chassis number
+		byId("bo-bom").innerHTML = it.boms.map(function (b) {
+			return '<option value="' + SK.esc(b.name) + '"' + (b.name === it.default_bom ? " selected" : "") + ">" + SK.esc(b.name) + (b.is_default ? " (default)" : "") + "</option>";
+		}).join("");
+		byId("bo-nobom").style.display = it.boms.length ? "none" : "";
+		byId("bo-newbom").href = "/a3-trading/boms?new_bom=" + encodeURIComponent(it.item_code);
+		byId("bo-save").disabled = !it.boms.length;
+	}
+	window.build = function (so) {
+		current = so; items = []; err("");
+		byId("bo-sub").textContent = "Loading…"; byId("bo-made").innerHTML = ""; byId("bo-spec").value = "";
+		byId("bo-form").style.display = "none"; byId("bo-save").disabled = true;
+		SK.open("bo-modal");
+		tradingCall(API + "get_build_options", { sales_order: so }).then(function (r) {
+			if (current !== so) return;
+			items = r.items;
+			byId("bo-sub").textContent = so + " · " + r.customer_name;
+			byId("bo-made").innerHTML = (items.length ? "" : "<b>Nothing is left to build on this order.</b> ") + (r.work_orders.length
+				? "Work orders already raised: " + r.work_orders.map(function (w) {
+					return '<a href="/a3-trading/manufacturing?wo=' + encodeURIComponent(w.name) + '" target="_top">' + SK.esc(w.name) + "</a> (" + SK.esc(w.qty) + " · " + SK.esc(w.stage) + ")";
+				}).join(", ") : "");
+			if (!items.length) return;
+			byId("bo-item").innerHTML = items.map(function (i) { return "<option>" + SK.esc(i.item_name) + " · " + SK.esc(i.item_code) + " · " + i.left + " to build</option>"; }).join("");
+			byId("bo-date").value = r.delivery_date || "";
+			byId("bo-form").style.display = "";
+			pick();
+		}).catch(function (e) { byId("bo-sub").textContent = so; err(SK.err(e)); });
+	};
+	byId("bo-item").addEventListener("change", function () { err(""); pick(); });
+	byId("bo-save").addEventListener("click", function () {
+		var it = item(), qty = Number(byId("bo-qty").value), btn = this;
+		if (!it) return;
+		if (!(qty > 0) || qty % 1) { err("Enter a whole quantity of 1 or more."); return; }
+		if (qty > it.left) { err("Only " + it.left + " left to build on this order."); return; }
+		err(""); btn.disabled = true;
+		tradingCall(API + "build_for_order", {
+			sales_order: current, item_code: it.item_code, qty: qty, bom: byId("bo-bom").value,
+			expected_delivery_date: byId("bo-date").value || null, description: byId("bo-spec").value.trim() || null
+		}).then(function (r) {
+			location.href = "/a3-trading/manufacturing?wo=" + encodeURIComponent(r.work_order);
+		}).catch(function (e) { err(SK.err(e)); btn.disabled = false; });
+	});
+})();
+</script>
