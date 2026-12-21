@@ -131,7 +131,11 @@ doc_events = {
 		# A bill with no supplier invoice no, a repeated one, or stock that was never received.
 		"before_submit": "a3_trading_management.integrations.uae_vat.purchase_invoice_before_submit",
 		# The average purchase rate per piece, and every BOM costed from it.
-		"on_submit": "a3_trading_management.api.avg_rate.on_purchase_invoice_change",
+		"on_submit": [
+			"a3_trading_management.api.avg_rate.on_purchase_invoice_change",
+			# Sheets received (Update Stock) are cut for work orders that owe them.
+			"a3_trading_management.api.sheet_cut.settle_on_receipt",
+		],
 		"on_cancel": "a3_trading_management.api.avg_rate.on_purchase_invoice_change",
 	},
 	# Items are numbered from a series while Item Code stays a typeable field.
@@ -157,6 +161,8 @@ doc_events = {
 	},
 	"Purchase Receipt": {
 		"before_validate": "a3_trading_management.api.cut_material.split_receipt_rows",
+		# Sheets received are cut for work orders that started without them, oldest first.
+		"on_submit": "a3_trading_management.api.sheet_cut.settle_on_receipt",
 	},
 	# Task 14: a purchase order cannot go to a supplier whose papers have lapsed.
 	"Purchase Order": {
@@ -171,7 +177,11 @@ doc_events = {
 			# Sheets: only whole pieces leave a batch; sizes are cut at production (work order).
 			"a3_trading_management.api.sheet_cut.guard_stock_entry",
 		],
-		"on_submit": "a3_trading_management.serial_control.on_manufacture_entry",
+		"on_submit": [
+			"a3_trading_management.serial_control.on_manufacture_entry",
+			# A Material Receipt of sheets settles owed cuts too.
+			"a3_trading_management.api.sheet_cut.settle_on_receipt",
+		],
 	},
 	# Task 23: a dispatched trailer has left the yard and has a new owner.
 	"Delivery Note": {

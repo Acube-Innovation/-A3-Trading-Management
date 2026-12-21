@@ -46,7 +46,7 @@
 {%- endmacro -%}
 
 {%- set wh_names = board.warehouses | map(attribute="warehouse") | list -%}
-{%- set stock_statuses = ["In Stock", "Low Stock", "Short", "Out of Stock"] -%}
+{%- set stock_statuses = ["In Stock", "Low Stock", "Short", "Out of Stock", "Owed"] -%}
 {%- set alert_statuses = board.low_stock | map(attribute="status") | unique | list -%}
 {%- set mr_statuses = board.requisitions | map(attribute="status") | unique | list -%}
 {%- set mr_types = board.requisitions | map(attribute="type") | unique | list -%}
@@ -107,11 +107,11 @@
 				<th class="num">Warehouses</th><th>Location</th></tr></thead>
 			<tbody>
 			{%- for r in additions.item_totals %}
-				<tr data-row data-s="{{ (r.item_code ~ ' ' ~ r.item_name ~ ' ' ~ r.where) | lower }}"
+				<tr data-row data-s="{{ (r.item_code ~ ' ' ~ r.item_name ~ ' ' ~ r.where ~ (' owed' if r.owed else '')) | lower }}"
 					data-wh="{{ r.locations | map(attribute='warehouse') | join('|') }}">
 					<td><b>{{ r.item_name or r.item_code }}</b>
 						{%- if r.item_name and r.item_name != r.item_code %}<div class="muted" style="font-size:11px">{{ r.item_code }}</div>{% endif %}</td>
-					<td class="num"><b>{{ "%g" | format(r.total_qty) }}</b></td>
+					<td class="num"><b>{{ "{:,.3f}".format(r.total_qty).rstrip("0").rstrip(".") }}</b></td>
 					<td>{{ r.uom }}</td>
 					<td class="num">{{ r.warehouse_count }}</td>
 					<td class="muted" style="font-size:12px">{{ r.where }}</td>
@@ -127,23 +127,26 @@
 
 <!-- ============ 2. Trailers in stock, as identified units ============ -->
 {#- A trailer is not a quantity — it has a chassis number, so stock of trailers is a list of those. -#}
-<div class="card ls-panel" data-tab="trailers"><div class="card__head"><h3>Trailers in Stock</h3><span class="muted">{{ additions.trailer_count }} identified unit(s)</span></div>
+<div class="card ls-panel" data-tab="trailers"><div class="card__head"><h3>Trailers in Stock</h3><span class="muted">{{ additions.trailer_count }} trailer(s) in the yard</span></div>
 	<div class="card__body">
-		{{ filter_bar("trailers", "Search chassis number…", [("wh", "All warehouses", trailer_whs, "eq"), ("type", "All trailer types", trailer_types, "eq")]) }}
+		{{ filter_bar("trailers", "Search chassis number or type…", [("wh", "All warehouses", trailer_whs, "eq"), ("type", "All trailer types", trailer_types, "eq")]) }}
 		<div class="ls-scroll"><table class="table ls-pg" id="ls-trailer-table">
-			<thead><tr><th>Chassis Number</th><th>Trailer Type</th><th>Warehouse</th><th>Stage</th><th></th></tr></thead>
+			<thead><tr><th>Chassis Number</th><th>Trailer Type</th><th class="num">Qty</th><th>Warehouse</th><th>Status</th><th></th></tr></thead>
 			<tbody>
 			{%- for wh, u in trailer_units %}
-				<tr data-row data-s="{{ (u.chassis_number ~ ' ' ~ (u.serial_no or '') ~ ' ' ~ (u.trailer_type or '')) | lower }}"
+				<tr data-row data-s="{{ ((u.chassis_number or '') ~ ' ' ~ (u.serial_no or '') ~ ' ' ~ (u.trailer_type or '') ~ ' ' ~ (u.item_name or '') ~ ' ' ~ (u.sales_order or '')) | lower }}"
 					data-wh="{{ wh }}" data-type="{{ u.trailer_type or '' }}">
-					<td style="font-weight:600">{{ u.chassis_number }}</td>
-					<td>{{ u.trailer_type or "—" }}</td>
+					<td style="font-weight:600">{{ u.chassis_number or "—" }}</td>
+					<td>{{ u.item_name or u.trailer_type or "—" }}<div class="muted" style="font-size:11px">{{ u.trailer_type }}</div></td>
+					<td class="num">{{ u.qty }}</td>
 					<td>{{ wh }}</td>
-					<td>{{ u.production_stage or "—" }}</td>
-					<td><a class="btn btn--outline btn--sm" href="/a3-trading/serial-register?q={{ u.chassis_number | urlencode }}">Open</a></td>
+					<td>{%- if u.status == "Sold" %}Reserved{% if u.sales_order %} · {{ u.sales_order }}{% endif %}
+						{%- elif u.status == "No chassis record" %}<span class="muted">No chassis record</span>
+						{%- else %}In Stock{% endif %}</td>
+					<td>{% if u.chassis_number %}<a class="btn btn--outline btn--sm" href="/a3-trading/serial-register?q={{ u.chassis_number | urlencode }}">Open</a>{% endif %}</td>
 				</tr>
 			{%- else %}
-				<tr><td colspan="5" class="empty">No finished trailers in stock. They appear here once a work order reaches Delivery.</td></tr>
+				<tr><td colspan="6" class="empty">No finished trailers in stock. They appear here once a work order reaches Delivery.</td></tr>
 			{%- endfor %}
 			</tbody>
 		</table></div>
@@ -161,7 +164,7 @@
 				{%- for w in board.warehouses %}
 				<tr data-row data-s="{{ w.warehouse | lower }}">
 					<td style="font-weight:600">{{ w.warehouse }}</td>
-					<td>{{ w.items }}</td>
+					<td>{{ w["items"] }}</td>
 					<td>{{ w.qty }}</td>
 					<td>{{ w.reserved }}</td>
 					<td>{{ w.ordered }}</td>
@@ -187,7 +190,7 @@
 			<thead><tr><th>Item</th><th>Warehouse</th><th>In Stock</th><th>Reserved</th><th>On Order</th><th>Requisitioned</th><th>Projected</th><th>Reorder Lvl</th><th class="price">Valuation</th><th class="price">Stock Value</th><th>Status</th></tr></thead>
 			<tbody>
 				{%- for r in board.stock %}
-				<tr data-row data-s="{{ (r.item_name ~ ' ' ~ r.item_code)|lower }}" data-wh="{{ r.warehouse }}" data-st="{{ r.status }}">
+				<tr data-row data-s="{{ (r.item_name ~ ' ' ~ r.item_code ~ (' owed' if r.owed else ''))|lower }}" data-wh="{{ r.warehouse }}" data-st="{{ r.status }}">
 					<td><div style="font-weight:600">{{ r.item_name }}</div><div class="muted" style="font-size:11px">{{ r.item_code }} · {{ r.uom }}</div></td>
 					<td>{{ r.warehouse }}</td>
 					<td style="font-weight:700">{{ r.actual }}</td>

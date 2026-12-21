@@ -180,8 +180,13 @@ def fitting_leftovers(item_code, warehouse, l, w, exclude=()):
 
 
 def full_sheets(item_code, warehouse, exclude=()):
-	"""Uncut sheets, oldest batch first."""
-	return [p for p in sheet_pieces(item_code, warehouse) if not p.is_offcut and p.batch_no not in exclude]
+	"""Uncut sheets, oldest batch first (the first sheet received is cut first)."""
+	out = [p for p in sheet_pieces(item_code, warehouse) if not p.is_offcut and p.batch_no not in exclude]
+	if out:
+		made = dict(frappe.get_all("Batch", filters={"name": ["in", [p.batch_no for p in out]]},
+		                           fields=["name", "creation"], as_list=True))
+		out.sort(key=lambda p: (made.get(p.batch_no) or "", p.batch_no))
+	return out
 
 
 # -- cutting -----------------------------------------------------------------------
@@ -349,12 +354,18 @@ def needs(wo):
 
 def plan_doc(value):
 	"""Work Order.custom_sheet_plan: {"choices": [{row, source, leftovers}],
-	"cut": [[item_code, batch_no, area, warehouse], ...]}. "cut" is filled when
-	the pieces are cut at the first stage. (An older plan is a bare choices list.)"""
+	"cut": [[item_code, batch_no, area, warehouse], ...], "pending": [row, ...]}.
+	"cut" is filled when the pieces are cut at the first stage. "pending" are the
+	rows owed: the job started without the sheet, and they are cut when it is
+	received (settle). (An older plan is a bare choices list.)"""
 	v = value if isinstance(value, (list, dict)) else json.loads(value or "null")
 	if isinstance(v, list):
-		return {"choices": v, "cut": []}
-	return {"choices": (v or {}).get("choices") or [], "cut": (v or {}).get("cut") or []}
+		return {"choices": v, "cut": [], "pending": []}
+	v = v or {}
+	return {"choices": v.get("choices") or [], "cut": v.get("cut") or [], "pending": v.get("pending") or [],
+	        # Delivered before it was bought: [[item_code, qty, warehouse]] still to issue
+	        # (channels, tubes...), and the late issues already made.
+	        "late": v.get("late") or [], "issued": v.get("issued") or []}
 
 
 def _plan(value):
@@ -379,8 +390,9 @@ def reserved_pieces(exclude_wo=None):
 	return out
 
 
-def check_plan(wo, plan):
+def check_plan(wo, plan, allow_owed=False):
 	"""Every sheet row has a choice, and leftovers-only rows have enough leftovers.
+	With `allow_owed` (started short), a row may be "owed": cut when received.
 	Returns the plan as stored, or throws."""
 	rows = needs(wo)
 	if not rows:
@@ -394,6 +406,8 @@ def check_plan(wo, plan):
 		)
 	for r in rows:
 		c = plan[r.row]
+		if c.get("source") == "owed" and allow_owed:
+			continue
 		if c.get("source") not in SOURCES:
 			frappe.throw(_("{0}: choose leftover, new sheet or both").format(r.item_name))
 		if c.get("source") == "leftover" and not c.get("leftovers"):
@@ -402,12 +416,15 @@ def check_plan(wo, plan):
 	         "leftovers": list(plan[r.row].get("leftovers") or [])} for r in rows]
 
 
-def cut_for_work_order(wo, plan):
-	"""Cut every sheet piece the Work Order needs as the plan says. Returns
-	[(item_code, batch_no, area, warehouse)] for the Manufacture entry."""
+def cut_for_work_order(wo, plan, only=None):
+	"""Cut every sheet piece the Work Order needs as the plan says (with `only`,
+	just those rows). Returns [(item_code, batch_no, area, warehouse)] for the
+	Manufacture entry."""
 	plan = _plan(plan)
 	used = []
 	for r in needs(wo):
+		if only is not None and r.row not in only:
+			continue
 		c = plan.get(r.row) or {}
 		source = c.get("source")
 		queue = list(c.get("leftovers") or []) if source in ("leftover", "mixed") else []
@@ -428,7 +445,7 @@ def cut_for_work_order(wo, plan):
 				# A piece the size of a whole sheet takes that sheet as it is (no Repack),
 				# so it still shows as a full sheet: keep it, and sheets other open work
 				# orders hold, out of the pick or every piece lands on the same sheet.
-				taken = {u[1] for u in used} | set(reserved_pieces(exclude_wo=wo.name))
+				taken = {u[1] for u in used} | set(reserved_pieces(exclude_wo=wo.name)) | _cut_here(wo)
 				sheets = full_sheets(r.item_code, r.warehouse, exclude=taken)
 				if not sheets:
 					frappe.throw(_("{0}: no full sheet left in {1} for piece {2} of {3}")
@@ -464,6 +481,260 @@ def apply_to_manufacture_entry(se, used):
 	for i, row in enumerate(rows, 1):
 		row.idx = i
 		se.append("items", row)
+
+
+# -- owed cuts: a job started before its sheet was bought ---------------------------
+#
+# A sheet not bought yet has no batch, so a sheet that is not in stock cannot
+# be cut. A work order may still start without it: its sheet rows are recorded as
+# owed (plan "pending"), shown as negative stock (owed_sheets), and cut
+# automatically from the first sheets received, oldest work order first (settle,
+# on every receipt into the yard). Delivery does not wait: what is
+# still owed then is issued to the work order when received (issue_late).
+
+
+def _cut_here(wo):
+	return {c[1] for c in plan_doc(wo.get("custom_sheet_plan"))["cut"]}
+
+
+def per_sheet(item_code, l, w):
+	"""How many l x w pieces one full sheet gives (either way round), at least 1."""
+	sl, sw = sheet_size(item_code)
+	if not (sl and sw and l and w):
+		return 1
+	return max(1, int(sl // l) * int(sw // w), int(sl // w) * int(sw // l))
+
+
+def owed_rows(wo):
+	"""The sheet rows a work order is still owed: needs() rows in plan "pending"."""
+	pending = set(plan_doc(wo.get("custom_sheet_plan"))["pending"])
+	if not pending:
+		return []
+	out = []
+	for r in needs(wo):
+		if r.row in pending:
+			r.area = flt(r.pieces * r.length * r.width, 2)
+			r.sheets = int(math.ceil(r.pieces / per_sheet(r.item_code, r.length, r.width) - EPS))
+			out.append(r)
+	return out
+
+
+def start_owed(wo, sheet_choices, short_items):
+	"""Leaving Material short of batch stock: rows chosen "owed" (or, with no
+	choice given, rows of an item that is short) are owed; the others are cut now.
+	Sets wo.custom_sheet_plan; returns the owed rows."""
+	rows = needs(wo)
+	if not rows:
+		return []
+	given = _plan(sheet_choices) if sheet_choices else {}
+	short_items = set(short_items or ())
+	choices = []
+	for r in rows:
+		c = given.get(r.row)
+		if not c:
+			c = {"row": r.row, "source": "owed" if r.item_code in short_items else "new", "leftovers": []}
+		choices.append({"row": r.row, "source": c.get("source"), "leftovers": list(c.get("leftovers") or [])})
+	choices = check_plan(wo, choices, allow_owed=True)
+	owed = [c["row"] for c in choices if c["source"] == "owed"]
+	now = {c["row"] for c in choices if c["source"] != "owed"}
+	for c in choices:
+		if c["source"] == "owed":
+			c["source"] = "new"   # what the receipt cuts it from: the first sheet in
+	used = cut_for_work_order(wo, choices, only=now) if now else []
+	pd = plan_doc(wo.get("custom_sheet_plan"))
+	pd.update({"choices": choices, "cut": [list(u) for u in used], "pending": owed})
+	wo.custom_sheet_plan = json.dumps(pd)
+	return [r for r in rows if r.row in owed]
+
+
+def _settle_one(wo, item_code=None, voucher=None):
+	"""Cut what work order `wo` is owed (of `item_code`, or all), if it is in
+	stock now. All of a row or none. Returns (rows cut, rows still owed) and
+	updates wo.custom_sheet_plan in memory."""
+	pd = plan_doc(wo.get("custom_sheet_plan"))
+	keys = {r.row: r for r in needs(wo)}
+	todo = [k for k in pd["pending"] if k in keys and (not item_code or keys[k].item_code == item_code)]
+	done = []
+	for k in todo:
+		frappe.db.savepoint("sheet_settle")
+		try:
+			wo.custom_sheet_plan = json.dumps(pd)   # so _cut_here sees pieces cut so far
+			used = cut_for_work_order(wo, pd["choices"], only={k})
+		except frappe.ValidationError:
+			frappe.db.rollback(save_point="sheet_settle")
+			frappe.clear_messages()
+			continue
+		pd["cut"] += [list(u) for u in used]
+		pd["pending"] = [x for x in pd["pending"] if x != k]
+		done.append((keys[k], used))
+		if is_posted(wo.name):
+			# Delivered already: the trailer left without this sheet, so the pieces
+			# are issued to it now (cost of goods sold).
+			se = issue_late(wo, [(u[0], u[2], u[3], u[1]) for u in used], voucher)
+			pd["issued"].append(se)
+	wo.custom_sheet_plan = json.dumps(pd)
+	if done:
+		lines = ["{0}: {1} x {2} x {3} cm from {4}".format(
+			r.item_name or r.item_code, r.pieces, r.length, r.width,
+			", ".join(sorted({frappe.db.get_value("Batch", u[1], "custom_parent_piece") or u[1] for u in used})))
+			for r, used in done]
+		frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Work Order",
+		                "reference_name": wo.name,
+		                "content": _("Owed sheet cut{0}: {1}").format(
+		                    _(" on receipt {0}").format(voucher) if voucher else "", "; ".join(lines))
+		                }).insert(ignore_permissions=True)
+	return [d[0] for d in done], [k for k in pd["pending"] if k in keys]
+
+
+def is_posted(wo_name):
+	return bool(frappe.db.exists("Stock Entry", {"work_order": wo_name, "purpose": "Manufacture", "docstatus": 1}))
+
+
+def issue_late(wo, rows, voucher=None):
+	"""Material Issue of owed material for a work order already delivered:
+	rows [(item_code, stock qty, warehouse, batch_no or None)]. A row with no
+	batch takes the best-fit piece(s) (cut_material.apply_best_fit). Booked to
+	Cost of Goods Sold: the trailer's own cost was posted without it."""
+	company = wo.company or default_company()
+	expense = frappe.get_cached_value("Company", company, "default_expense_account")
+	se = frappe.new_doc("Stock Entry")
+	se.stock_entry_type = se.purpose = "Material Issue"
+	se.company = company
+	se.remarks = _("Owed material for {0} (delivered before it was bought){1}").format(
+		wo.name, _(", received on {0}").format(voucher) if voucher else "")
+	for item_code, qty, wh, batch_no in rows:
+		uom = frappe.get_cached_value("Item", item_code, "stock_uom")
+		row = {"item_code": item_code, "qty": flt(qty, 4), "uom": uom, "stock_uom": uom, "conversion_factor": 1,
+		       "s_warehouse": wh, "expense_account": expense}
+		if batch_no:
+			row.update({"batch_no": batch_no, "use_serial_batch_fields": 1})
+		se.append("items", row)
+	se.flags.ignore_permissions = True
+	se.insert()
+	se.submit()
+	return se.name
+
+
+def settle_late(item_code, warehouse=None, voucher=None):
+	"""Batch material (channel, tube...) came in: issue it to delivered work
+	orders that owe it, oldest first, as far as the stock goes."""
+	from a3_trading_management.api.cut_material import pieces
+
+	out = []
+	for name in frappe.get_all("Work Order", filters={"custom_sheet_plan": ["like", '%"late": [[%'], "docstatus": 1},
+	                           order_by="creation asc", pluck="name"):
+		wo = frappe.get_doc("Work Order", name)
+		pd = plan_doc(wo.custom_sheet_plan)
+		rows, keep = [], []
+		for it, qty, wh in pd["late"]:
+			if it != item_code or (warehouse and wh != warehouse):
+				keep.append([it, qty, wh])
+				continue
+			have = sum(flt(p.qty) for p in pieces(it, wh)) - sum(flt(r[1]) for r in rows if r[2] == wh)
+			take = min(flt(qty), max(0.0, have))
+			if take > 1e-6:
+				rows.append((it, take, wh, None))
+			if flt(qty) - take > 1e-6:
+				keep.append([it, flt(qty - take, 4), wh])
+		if not rows:
+			continue
+		pd["issued"].append(issue_late(wo, rows, voucher))
+		pd["late"] = keep
+		frappe.db.set_value("Work Order", name, "custom_sheet_plan", json.dumps(pd), update_modified=False)
+		frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Work Order",
+		                "reference_name": name, "content": _("Owed material issued{0}: {1}").format(
+		                    _(" on receipt {0}").format(voucher) if voucher else "",
+		                    ", ".join("{0} {1:g}".format(frappe.get_cached_value("Item", r[0], "item_name"), flt(r[1], 3))
+		                              for r in rows))}).insert(ignore_permissions=True)
+		out.append(name)
+		if keep and any(k[0] == item_code for k in keep):
+			break   # stock ran out: later orders wait
+	return out
+
+
+def settle_work_order(wo):
+	"""At Delivery: cut whatever is still owed if the sheet is in now. Returns the
+	rows still owed (the caller saves wo)."""
+	if not plan_doc(wo.get("custom_sheet_plan"))["pending"]:
+		return []
+	_settle_one(wo)
+	return owed_rows(wo)
+
+
+def _owing_work_orders(item_code=None):
+	"""Work orders with owed sheet rows, oldest first."""
+	out = []
+	for name in frappe.get_all("Work Order", filters={"custom_sheet_plan": ["like", '%"pending": ["%'],
+	                                                   "docstatus": ["!=", 2]},
+	                           order_by="creation asc", pluck="name"):
+		wo = frappe.get_doc("Work Order", name)
+		if item_code and not any(r.item_code == item_code for r in owed_rows(wo)):
+			continue
+		out.append(wo)
+	return out
+
+
+def settle(item_code, warehouse=None, voucher=None):
+	"""Sheets of `item_code` came in: cut what work orders are owed, oldest first.
+	Stops at the first one that cannot be cut yet, so a later order never jumps
+	the queue. Returns [(work order, [rows])]."""
+	out = []
+	for wo in _owing_work_orders(item_code):
+		rows = [r for r in owed_rows(wo) if r.item_code == item_code]
+		if warehouse and not any(r.warehouse == warehouse for r in rows):
+			continue
+		cut, _left = _settle_one(wo, item_code, voucher)
+		if cut:
+			frappe.db.set_value("Work Order", wo.name, "custom_sheet_plan", wo.custom_sheet_plan,
+			                    update_modified=False)
+			out.append((wo.name, cut))
+		if len(cut) < len(rows):
+			break
+	return out
+
+
+def settle_on_receipt(doc, method=None):
+	"""Purchase Receipt / Purchase Invoice (with stock) / Stock Entry on_submit:
+	sheets received settle what work orders are owed. Never stops the receipt."""
+	if doc.doctype == "Purchase Invoice" and not cint(doc.get("update_stock")):
+		return
+	if doc.doctype == "Stock Entry" and doc.purpose in ("Repack", "Manufacture"):
+		return   # our own cuts, and the finished trailer
+	got = set()
+	for d in doc.get("items") or []:
+		wh = d.get("t_warehouse") if doc.doctype == "Stock Entry" else d.get("warehouse")
+		if wh and frappe.get_cached_value("Item", d.item_code, "has_batch_no"):
+			got.add((d.item_code, wh))
+	if not got or not frappe.db.exists("Work Order", {"custom_sheet_plan": ["like", '%"pending": ["%']}) \
+			and not frappe.db.exists("Work Order", {"custom_sheet_plan": ["like", '%"late": [[%']}):
+		return
+	settled = []
+	for item_code, wh in sorted(got):
+		frappe.db.savepoint("settle_receipt")
+		try:
+			if is_sheet_item(item_code):
+				settled += settle(item_code, wh, voucher=doc.name)
+			else:
+				settled += [(w, None) for w in settle_late(item_code, wh, voucher=doc.name)]
+		except Exception:
+			frappe.db.rollback(save_point="settle_receipt")
+			frappe.log_error(frappe.get_traceback(), "Sheet: settling owed cuts failed")
+	if settled:
+		frappe.msgprint(_("Owed material settled for: {0}").format(", ".join(sorted({w for w, _r in settled}))),
+		                alert=True, indicator="green")
+
+
+def owed_sheets():
+	"""Sheet owed to work orders, for Live Stock: {(item_code, warehouse):
+	{"area", "sheets", "work_orders": [{name, sheets, area}]}}."""
+	out = {}
+	for wo in _owing_work_orders():
+		for r in owed_rows(wo):
+			o = out.setdefault((r.item_code, r.warehouse), {"area": 0.0, "sheets": 0, "work_orders": []})
+			o["area"] += r.area
+			o["sheets"] += r.sheets
+			o["work_orders"].append({"name": wo.name, "sheets": r.sheets, "area": r.area})
+	return out
 
 
 # -- portal APIs ---------------------------------------------------------------------
@@ -521,15 +792,28 @@ def sheet_needs(work_order):
 	if pd["cut"]:
 		return []   # already cut at the first stage
 	saved = _plan(pd["choices"])
+	short = set()
+	if (wo.custom_production_stage or "Material") == "Material":
+		from a3_trading_management.api.manufacturing import _shortages
+
+		short = {r["item_code"] for r in _shortages(wo, reserve=True)}
 	out = []
 	for r in needs(wo):
 		out.append({
-			**r, "choice": saved.get(r.row),
+			**r, "choice": saved.get(r.row), "short": r.item_code in short,
+			"sheets_needed": int(math.ceil(r.pieces / per_sheet(r.item_code, r.length, r.width) - EPS)),
 			"leftovers": [_piece_out(p) for p in fitting_leftovers(r.item_code, r.warehouse, r.length, r.width)],
 			"full_sheets": len(full_sheets(r.item_code, r.warehouse, exclude=set(reserved_pieces(exclude_wo=wo.name)))),
 			"sheet_length": sheet_size(r.item_code)[0], "sheet_width": sheet_size(r.item_code)[1],
 		})
 	return out
+
+
+def owed_summary(wo):
+	"""What a work order is still owed, for its detail screen."""
+	return [{"item_code": r.item_code, "item_name": r.item_name, "pieces": r.pieces, "length": r.length,
+	         "width": r.width, "sheets": r.sheets, "area": r.area, "warehouse": r.warehouse}
+	        for r in owed_rows(wo)]
 
 
 def cut_summary(wo):

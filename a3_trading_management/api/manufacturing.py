@@ -1297,6 +1297,7 @@ def get_work_order(name):
         "stock_entry": stock_entry,
         "currency": currency,
         "sheet_pieces": _sheet_pieces(wo),
+        "owed": _owed(wo),
     }
 
 
@@ -1304,6 +1305,16 @@ def _sheet_pieces(wo):
     from a3_trading_management.api.sheet_cut import cut_summary
 
     return cut_summary(wo) if wo.get("custom_sheet_plan") else []
+
+
+def _owed(wo):
+    """What this work order is owed (started short): sheet rows to cut when the
+    sheet comes in, and other batch items (channels, tubes) still to receive."""
+    if (wo.custom_production_stage or "Material") == "Material" or wo.docstatus == 2:
+        return []
+    from a3_trading_management.api.owed_stock import owed_for_work_order
+
+    return owed_for_work_order(wo)
 
 
 # ---------------------------------------------------------------------------
@@ -1374,7 +1385,8 @@ def update_work_order_tables(name, required_items=None, operations=None):
                 },
             )
 
-        if plan_doc(wo.get("custom_sheet_plan"))["cut"] and sheet_rows() != before_sheets:
+        pd_now = plan_doc(wo.get("custom_sheet_plan"))
+        if (pd_now["cut"] or pd_now["pending"]) and sheet_rows() != before_sheets:
             frappe.throw(_("The sheet pieces for this work order are already cut, so its sheet rows "
                            "can no longer change."), title=_("Sheet material"))
 
@@ -1511,16 +1523,18 @@ def advance_stage(name, notes=None, sheet_choices=None, allow_shortage=0):
         # Production starts only when all the material is there, counting what
         # other work orders already in production will use -- unless the user
         # chose "Continue with negative stock" in the shortage pop-up. Batch items
-        # (channels, sheets, tubes) cannot go negative: the job may still start,
-        # but it cannot reach Delivery until they are received (_check_stock
-        # below), and their pieces are cut then rather than now.
+        # (channels, sheets, tubes) have no batch to take from until bought: the job
+        # still starts, and may be delivered, but what it lacks is owed (shown as
+        # negative stock) and issued when received. Sheet rows it lacks are
+        # cut automatically from the first sheets received (sheet_cut.settle);
+        # the other sheet rows are cut now as usual.
         short = _shortages(wo, reserve=True)
         if short and cint(allow_shortage):
             hard = _blocking(short, all_rows=False)
             line = _("Started short (stock will go negative): {0}").format(
                 ", ".join("{0} {1} {2}".format(r["item_name"], r["short"], r["uom"] or "") for r in short))
             if hard:
-                line += ". " + _("Batch items to receive before Delivery: {0}").format(
+                line += ". " + _("Owed batch items, issued when received: {0}").format(
                     ", ".join(r["item_name"] for r in hard))
                 cut_later = True
             notes = (notes + " | " + line) if notes else line
@@ -1528,8 +1542,19 @@ def advance_stage(name, notes=None, sheet_choices=None, allow_shortage=0):
             frappe.throw(_("Not enough material to start this work order (after what other work orders in "
                            "production need). Receive it first, then move it to Fabrication.")
                          + "<br><br>" + _shortage_text(short), title=_("Material short"))
-    if not cut_later:
+    if cut_later:
+        from a3_trading_management.api.sheet_cut import plan_doc, start_owed
+
+        if not plan_doc(wo.get("custom_sheet_plan"))["cut"]:
+            start_owed(wo, sheet_choices, [r["item_code"] for r in hard])
+    else:
         _sheet_material(wo, cur, nxt, sheet_choices)
+    if nxt == "Delivery":
+        # Cut owed sheet now if it has come in; what is still missing does not
+        # stop the trailer -- it stays owed and is settled when bought.
+        from a3_trading_management.api.sheet_cut import settle_work_order
+
+        settle_work_order(wo)
     if cur == "QC":
         # Leaving QC is the QC sign-off: it lands on the Quality screen's list,
         # and a failed inspection holds the trailer back.
@@ -1543,9 +1568,10 @@ def advance_stage(name, notes=None, sheet_choices=None, allow_shortage=0):
 
     result = {"stock_entry": None, "stock_warning": None}
     if nxt == "Delivery":
-        # Safety net (checked at Fabrication already): never deliver half-posted.
-        # With Allow Negative Stock on, only items that cannot go negative block.
-        _check_stock(wo, blocking_only=True)
+        # Batch items (sheet, channel, tube) that are not in stock never block:
+        # they are owed and issued when bought (_post_manufacture). Other items
+        # block only when Allow Negative Stock is off.
+        _check_unbatched(wo)
         result = _complete_production(wo)
 
     detail = get_work_order(name)
@@ -1577,6 +1603,17 @@ def _sheet_material(wo, cur, nxt, sheet_choices):
     finally:
         frappe.db.rollback(save_point="sheet_dry_run")
     wo.custom_sheet_plan = json.dumps({"choices": choices, "cut": []})
+
+
+def _check_unbatched(wo):
+    """Delivery: with Allow Negative Stock off, non-batch items that are short
+    still stop it. Batch items never do (they become owed)."""
+    if cint(frappe.db.get_single_value("Stock Settings", "allow_negative_stock")):
+        return
+    rows = [r for r in _shortages(wo) if not frappe.get_cached_value("Item", r["item_code"], "has_batch_no")]
+    if rows:
+        frappe.throw(_("Not enough material to finish this work order. Receive it first.") + "<br><br>"
+                     + _shortage_text(rows), title=_("Material short"))
 
 
 def _held_by_others(wo):
@@ -1664,17 +1701,6 @@ def _blocking(rows, all_rows=None):
     return [r for r in rows if frappe.get_cached_value("Item", r["item_code"], "has_batch_no")]
 
 
-def _check_stock(wo, reserve=False, blocking_only=False):
-    rows = _shortages(wo, reserve)
-    if blocking_only:
-        rows = _blocking(rows)
-    if rows:
-        msg = (_("Not enough material to start this work order (after what other work orders in production "
-                 "need). Receive it first, then move it to Fabrication.") if reserve
-               else _("Not enough material to finish this work order. Receive it first."))
-        frappe.throw(msg + "<br><br>" + _shortage_text(rows), title=_("Material short"))
-
-
 def _open_wo_request(wo_name):
     """The open Purchase Material Request raised for this work order, if any."""
     return frappe.db.get_value("Material Request", {
@@ -1737,7 +1763,7 @@ def post_production_stock(name):
         frappe.throw(_("Only a delivered work order can post its stock here"))
     if frappe.db.exists("Stock Entry", {"work_order": wo.name, "purpose": "Manufacture", "docstatus": 1}):
         frappe.throw(_("Stock for {0} is already posted").format(name))
-    _check_stock(wo, blocking_only=True)
+    _check_unbatched(wo)
     result = _post_manufacture(wo)
     if result["stock_warning"]:
         frappe.throw(result["stock_warning"], title=_("Stock not posted"))
@@ -1749,7 +1775,7 @@ def post_production_stock(name):
 
 def _complete_production(wo):
     """Submit the Work Order and post a Manufacture Stock Entry. Stock is checked
-    first (_check_stock); should the entry still fail, the whole move to Delivery
+    first (_check_unbatched); should the entry still fail, the whole move to Delivery
     is undone so the screen never shows a delivered order with nothing in stock."""
     wo.flags.ignore_permissions = True
     wo.submit()
@@ -1776,6 +1802,7 @@ def _post_manufacture(wo):
 
     stock_entry = None
     warning = None
+    owed_note = None
     try:
         frappe.db.savepoint("mfg_manufacture")
         se = frappe.get_doc(make_stock_entry(wo.name, "Manufacture"))
@@ -1785,7 +1812,15 @@ def _post_manufacture(wo):
             from a3_trading_management.api.sheet_cut import apply_to_manufacture_entry, cut_for_work_order, plan_doc
 
             pd = plan_doc(wo.custom_sheet_plan)
-            apply_to_manufacture_entry(se, pd["cut"] or cut_for_work_order(wo, pd["choices"]))
+            used = pd["cut"]
+            if not used and not pd["pending"]:
+                used = _cut_or_owe(wo, pd)
+            apply_to_manufacture_entry(se, used)
+        # Batch material not in stock (owed): leave it out so the trailer still
+        # enters stock; it is issued to this work order when bought.
+        from a3_trading_management.api.owed_stock import trim_to_stock
+
+        late = trim_to_stock(se)
         # make_stock_entry sets `purpose` but not `stock_entry_type`, which is the
         # mandatory field on Stock Entry — without it the entry never posts and the
         # work order silently completes with nothing in the warehouse.
@@ -1795,12 +1830,42 @@ def _post_manufacture(wo):
         se.insert(ignore_permissions=True)
         se.submit()
         stock_entry = se.name
+        if late:
+            from a3_trading_management.api.sheet_cut import plan_doc as _pd
+
+            pd = _pd(frappe.db.get_value("Work Order", wo.name, "custom_sheet_plan"))
+            pd["late"] += late
+            frappe.db.set_value("Work Order", wo.name, "custom_sheet_plan", json.dumps(pd), update_modified=False)
+            wo.custom_sheet_plan = json.dumps(pd)
+            owed_note = _("Delivered with owed material (shown as negative stock, issued when bought): {0}").format(
+                ", ".join("{0} {1:g}".format(frappe.get_cached_value("Item", l[0], "item_name"), l[1]) for l in late))
     except Exception as exc:
         frappe.db.rollback(save_point="mfg_manufacture")
         warning = str(exc) or _("Stock entry could not be posted; check raw material stock.")
         frappe.log_error(frappe.get_traceback(), "Manufacturing: Manufacture Stock Entry failed")
 
-    return {"stock_entry": stock_entry, "stock_warning": warning}
+    return {"stock_entry": stock_entry, "stock_warning": warning, "owed_note": owed_note}
+
+
+def _cut_or_owe(wo, pd):
+    """A work order never cut (past Material before cutting came in): cut its
+    sheet now, or, with no sheet in stock, owe every sheet row."""
+    from a3_trading_management.api.sheet_cut import cut_for_work_order, needs
+
+    frappe.db.savepoint("late_cut")
+    try:
+        used = cut_for_work_order(wo, pd["choices"])
+        pd["cut"] = [list(u) for u in used]
+        return used
+    except frappe.ValidationError:
+        frappe.db.rollback(save_point="late_cut")
+        frappe.clear_messages()
+        pd["pending"] = [r.row for r in needs(wo)]
+        pd["choices"] = [{"row": r.row, "source": "new", "leftovers": []} for r in needs(wo)]
+        return []
+    finally:
+        wo.custom_sheet_plan = json.dumps(pd)
+        frappe.db.set_value("Work Order", wo.name, "custom_sheet_plan", wo.custom_sheet_plan, update_modified=False)
 
 
 def stock_unit_rates(doc, method=None):

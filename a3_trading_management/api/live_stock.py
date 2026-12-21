@@ -109,9 +109,23 @@ def get_current_stock():
 	currency = _currency()
 	levels = _reorder_map()
 	rows = []
-	for b in _bin_rows():
+	# Batch material work orders started without (sheets, channels): shown negative.
+	from a3_trading_management.api.owed_stock import owed_stock
+
+	owed = owed_stock()
+	bins = _bin_rows()
+	have = {(b.item_code, b.warehouse) for b in bins}
+	for (item_code, wh), o in owed.items():
+		if (item_code, wh) not in have:
+			bins.append(frappe._dict(item_code=item_code, item_name=o["item_name"], uom=o["uom"], warehouse=wh,
+			                         actual_qty=0, reserved_qty=0, ordered_qty=0, indented_qty=0,
+			                         projected_qty=0, valuation_rate=0, stock_value=0))
+	for b in bins:
 		level = levels.get((b.item_code, b.warehouse), (0.0, 0.0))[0]
 		status, variant = _stock_status(b.actual_qty, b.reserved_qty, level)
+		o = owed.get((b.item_code, b.warehouse))
+		if o:
+			status, variant = "Owed", "badge--danger"
 		value = flt(b.stock_value) or flt(b.actual_qty) * flt(b.valuation_rate)
 		rows.append(
 			{
@@ -119,7 +133,8 @@ def get_current_stock():
 				"item_name": b.item_name or b.item_code,
 				"uom": b.uom or "",
 				"warehouse": b.warehouse,
-				"actual": _qty(b.actual_qty),
+				# Owed batch material shows as negative stock.
+				"actual": _qty(flt(b.actual_qty) - (flt(o["qty"]) if o else 0)),
 				"reserved": _qty(b.reserved_qty),
 				"ordered": _qty(b.ordered_qty),
 				"requested": _qty(b.indented_qty),
@@ -131,8 +146,12 @@ def get_current_stock():
 				"reorder_level": _qty(level) if level else "",
 				"status": status,
 				"variant": variant,
+				"owed": o["text"] if o else "",
+				"owed_raw": -flt(o["qty"]) if o else 0,
 			}
 		)
+	# Owed rows first: they are what needs buying.
+	rows.sort(key=lambda r: not r["owed"])
 	return rows
 
 
@@ -178,7 +197,7 @@ def get_warehouse_summary():
 		rows.append(
 			{
 				**s,
-				"qty": _qty(s["qty"]),
+				"qty": "{:,.2f}".format(flt(s["qty"])).rstrip("0").rstrip("."),
 				"reserved": _qty(s["reserved"]),
 				"ordered": _qty(s["ordered"]),
 				"requested": _qty(s["requested"]),

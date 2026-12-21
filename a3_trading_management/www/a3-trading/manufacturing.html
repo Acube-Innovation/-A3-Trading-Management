@@ -659,6 +659,12 @@
 			]) +
 			deliveryTable(o) +
 			(o.stage === "QC" && o.quality && o.quality.status === "Rejected" ? '<div class="mfg-warn"><i class="fa-solid fa-triangle-exclamation"></i> Failed QC. Re-inspect it on the <a href="/a3-trading/quality">Quality</a> screen before delivery.</div>' : '') +
+			((o.owed || []).length ? '<div class="mfg-warn"><i class="fa-solid fa-hourglass-half"></i> <b>Owed material</b> — not bought yet; shown as negative stock. It does not stop delivery: when it is bought it is cut and issued to this work order automatically.<ul style="margin:6px 0 0 18px">' +
+				o.owed.map(function (w) {
+					return "<li>" + esc(w.item_name || w.item_code) + ": " + (w.kind === "sheet"
+						? w.pieces + " piece" + (w.pieces === 1 ? "" : "s") + " " + w.length + "×" + w.width + " cm (−" + w.sheets + " sheet" + (w.sheets === 1 ? "" : "s") + "), cut automatically from the first sheet received"
+						: "−" + fmtQ(w.qty) + " " + esc(w.uom || "") + ", taken from the first bar received") + " · " + esc(w.warehouse || "") + "</li>";
+				}).join("") + "</ul></div>" : '') +
 			(o.stock_warning ? '<div class="mfg-warn"><i class="fa-solid fa-triangle-exclamation"></i> Stock not posted: ' + esc(o.stock_warning) + '</div>' : '') +
 			(o.stock_pending ? '<div class="mfg-warn"><i class="fa-solid fa-triangle-exclamation"></i> The finished trailer is not in stock yet: material was short when it was delivered.' +
 				((o.shortages || []).length
@@ -864,7 +870,7 @@
 		if (sheetChoices) args.sheet_choices = sheetChoices;
 		if (ALLOW_SHORT && detail && detail.stage_index === 0) args.allow_shortage = 1;
 		return callMethod(API + "advance_stage", args)
-			.then(function (o) { renderDetail(o); refresh(true); })
+			.then(function (o) { renderDetail(o); refresh(true); if (o && o.owed_note) alert(o.owed_note); })
 			.catch(function (e) { alert("Could not advance: " + e.message); if (btn) { btn.disabled = false; renderDetail(detail, false); } });
 	}
 
@@ -884,7 +890,7 @@
 					'</td><td class="num"><b style="color:var(--danger,#c0392b)">' + fmtQ(r.short) + "</b></td><td>" +
 					(r.requested ? esc(r.requested) : "—") + "</td></tr>";
 			}).join("") + "</tbody></table></div>";
-		if (hasBatch) html += '<div class="alert" style="margin-top:10px">🔒 Sheets, channels, tubes and other batch items cannot go negative. You can start Fabrication now, but the trailer cannot move to Delivery until they are received — raise a Material Request. Their pieces are cut at Delivery.</div>';
+		if (hasBatch) html += '<div class="alert" style="margin-top:10px">🔒 Sheets, channels, tubes and other batch items are <b>owed</b>: shown as negative stock (Live Stock → Owed). Nothing is blocked — the trailer can go on to Delivery. When they are bought, sheets are cut and everything owed is issued to this work order automatically, oldest first. Raise a Material Request so they get bought.</div>';
 		else html += '<p class="muted" style="margin-top:10px;font-size:13px">Continue moves the job to Fabrication now; the shortage is noted in the stage history and these items go negative in stock when the trailer is delivered.</p>';
 		if (res.material_request) html += '<p style="margin-top:6px;font-size:13px">This work order already has an open request: <b>' + esc(res.material_request) + "</b>.</p>";
 		document.getElementById("short-body").innerHTML = html;
@@ -901,8 +907,8 @@
 	shortModal.addEventListener("click", function (e) { if (e.target === shortModal) closeShort(); });
 	document.getElementById("short-continue").addEventListener("click", function () {
 		ALLOW_SHORT = true; closeShort();
-		// Batch items short: nothing to cut yet, so skip the sheet dialog (asked at Delivery).
-		if (SHORT_BATCH) { doAdvance(null); return; }
+		// The sheet dialog still opens: a sheet that is short can be marked "owed"
+		// (cut when it is received), the others are cut now.
 		advance(true);
 	});
 	document.getElementById("short-request").addEventListener("click", function () {
@@ -1086,8 +1092,8 @@
 		document.getElementById("sheet-sub").textContent = (atStart ? "The sheet is cut now, as the work order moves on to fabrication; the pieces are kept for this work order. " : "") +
 			"Choose where each piece comes from: a leftover, a new sheet, or leftovers first and the rest from a new sheet. Every leftover goes back to stock as one piece, whatever its shape.";
 		document.getElementById("sheet-body").innerHTML = rows.map(function (r, i) {
-			var has = r.leftovers.length > 0, sheets = r.full_sheets > 0;
-			var src = (r.choice && r.choice.source) || (has ? "mixed" : "new");
+			var has = r.leftovers.length > 0, sheets = r.full_sheets > 0, owe = !!(ALLOW_SHORT && atStart && (r.short || (SHORT_BATCH && !sheets)));
+			var src = (r.choice && r.choice.source) || (owe && (r.short || !has) ? "owed" : (has ? "mixed" : "new"));
 			var picked = (r.choice && r.choice.leftovers) || r.leftovers.map(function (l) { return l.batch_no; });
 			function opt(v, label, ok) {
 				return '<label class="' + (ok ? "" : "off") + '"><input type="radio" name="sh-src-' + i + '" value="' + v + '"' + (src === v && ok ? " checked" : "") + (ok ? "" : " disabled") + "> " + label + "</label>";
@@ -1097,13 +1103,14 @@
 				" × <b>" + r.pieces + "</b> piece" + (r.pieces === 1 ? "" : "s") +
 				'<div class="muted" style="font-size:12px">' + esc(r.warehouse) + " · " + r.full_sheets + " full sheet" + (r.full_sheets === 1 ? "" : "s") + " (" + r.sheet_length + "×" + r.sheet_width + " cm) · " +
 				r.leftovers.length + " leftover" + (r.leftovers.length === 1 ? "" : "s") + " this size fits in</div></div>" +
-				'<div class="sh-opts">' + opt("leftover", "Leftover only", has) + opt("new", "New sheet", sheets) + opt("mixed", "Leftover + balance from new sheet", has && sheets) + "</div>" +
+				'<div class="sh-opts">' + opt("leftover", "Leftover only", has) + opt("new", "New sheet", sheets) + opt("mixed", "Leftover + balance from new sheet", has && sheets) +
+				(owe ? opt("owed", "Owe it (−" + (r.sheets_needed || 1) + " sheet" + ((r.sheets_needed || 1) === 1 ? "" : "s") + ") — cut from the first sheet bought", true) : "") + "</div>" +
 				(has ? '<div class="sh-left">' + r.leftovers.map(function (l) {
 					return '<label title="' + esc(l.batch_no) + '"><input type="checkbox" value="' + esc(l.batch_no) + '"' + (picked.indexOf(l.batch_no) >= 0 ? " checked" : "") + ">" +
 						sheetSvg(l, 80) + "<span>" + esc(l.batch_no) + "<br><span class=\"muted\">" + Number(l.qty).toLocaleString() + " cm² left</span></span></label>";
 				}).join("") + "</div>" : '<div class="muted" style="font-size:12px">No leftover this size fits in.</div>') +
 				'<div class="sh-prev-wrap"></div>' +
-				(!has && !sheets ? '<div class="mfg-warn">No sheet or leftover in stock for this size.</div>' : "") + "</div>";
+				(!has && !sheets ? '<div class="mfg-warn">No sheet or leftover in stock for this size.' + (owe ? " Choose “Owe it”: it shows as negative stock and is cut when the sheet is received." : "") + '</div>' : "") + "</div>";
 		}).join("");
 		sheetModal.querySelectorAll(".sh-row").forEach(refreshPreview);
 		sheetModal.classList.add("is-open"); document.body.style.overflow = "hidden";
@@ -1120,8 +1127,8 @@
 			var src = (box.querySelector('input[type=radio]:checked') || {}).value;
 			var lefts = Array.prototype.map.call(box.querySelectorAll('.sh-left input:checked'), function (c) { return c.value; });
 			if (!src) problem = problem || ((r.item_name || r.item_code) + ": nothing in stock to cut from.");
-			else if (src !== "new" && !lefts.length) problem = problem || ((r.item_name || r.item_code) + ": tick the leftover(s) to cut from.");
-			choices.push({ row: r.row, source: src, leftovers: src === "new" ? [] : lefts });
+			else if (src !== "new" && src !== "owed" && !lefts.length) problem = problem || ((r.item_name || r.item_code) + ": tick the leftover(s) to cut from.");
+			choices.push({ row: r.row, source: src, leftovers: (src === "new" || src === "owed") ? [] : lefts });
 		});
 		if (problem) { alert(problem); return; }
 		closeSheet();

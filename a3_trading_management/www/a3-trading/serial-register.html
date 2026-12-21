@@ -8,9 +8,11 @@
     filtering is client-side over those rows so the register stays searchable by
     any column without a round trip. -#}
 
+{%- set reserved = rows | selectattr("status", "equalto", "Sold") | selectattr("warehouse") | list | length -%}
+{%- set in_yard = (summary.by_status or {}).get("In Stock", 0) + reserved -%}
 {{ stat_row([
 	{"label": "Chassis Issued", "value": summary.total, "sub": "Trailers identified"},
-	{"label": "In Stock", "value": (summary.by_status or {}).get("In Stock", 0), "sub": "Built and in the yard"},
+	{"label": "In Yard", "value": in_yard, "sub": "Built, not dispatched" ~ ((" · " ~ reserved ~ " reserved") if reserved else "")},
 	{"label": "Delivered", "value": (summary.by_status or {}).get("Delivered", 0), "sub": "With their owner"},
 	{"label": "Awaiting Embossing", "value": summary.awaiting_embossing, "sub": "Number not yet on metal"},
 	{"label": "Embossed", "value": (summary.total or 0) - (summary.awaiting_embossing or 0), "sub": "Plate struck"},
@@ -99,6 +101,11 @@
 	[q, fStatus, fStage].forEach(function (el) {
 		el.addEventListener("input", apply); el.addEventListener("change", apply);
 	});
+	// Opened from another screen (e.g. Live Stock → Trailers → Open): ?q=<chassis>&status=<status>
+	var params = new URLSearchParams(window.location.search);
+	if (params.get("q")) q.value = params.get("q");
+	if (params.get("status")) fStatus.value = params.get("status");
+	if (params.get("stage")) fStage.value = params.get("stage");
 	apply();
 })();
 </script>
