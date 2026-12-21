@@ -9,7 +9,7 @@ so the customer is billed for one identified trailer rather than a quantity.
 
 import frappe
 from frappe import _
-from frappe.utils import flt, nowdate, getdate, date_diff
+from frappe.utils import flt, nowdate, getdate, date_diff, add_days
 
 from a3_trading_management.api._common import (
 	rows, status_counts, submit_document, cancel_document, default_company, ageing_bucket, apply_taxes,
@@ -632,6 +632,18 @@ def submit_delivery_note(name):
 def submit_sales_invoice(name):
 	"""Posts the invoice to the ledger; Receive becomes available."""
 	frappe.has_permission("Sales Invoice", "submit", doc=name, throw=True)
+	doc = frappe.get_doc("Sales Invoice", name)
+	# Submitting dates the invoice today, and ERPNext refuses a due date before that:
+	# an old draft keeps its credit days, counted from today.
+	if (doc.docstatus == 0 and not doc.set_posting_time and not doc.is_return
+	        and doc.due_date and getdate(doc.due_date) < getdate(nowdate())):
+		days = date_diff(nowdate(), doc.posting_date)
+		doc.due_date = add_days(doc.due_date, days)
+		for row in doc.payment_schedule:
+			for field in ("due_date", "discount_date"):
+				if row.get(field):
+					row.set(field, add_days(row.get(field), days))
+		doc.save()
 	return submit_document("Sales Invoice", name)
 
 

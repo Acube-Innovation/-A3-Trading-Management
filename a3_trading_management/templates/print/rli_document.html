@@ -20,7 +20,7 @@
 {#- ---------------------------------------------------------------- titles -#}
 {%- set company_trn = frappe.db.get_value("Company", doc.company, "tax_id") if doc.get("company") else None -%}
 {%- if dt == "Sales Invoice" -%}
-	{%- set title = "Tax Credit Note" if doc.is_return else "Tax Invoice" -%}
+	{%- set title = "Tax Credit Note" if doc.is_return else ("Proforma Invoice" if doc.docstatus == 0 else "Tax Invoice") -%}
 {%- elif dt == "Purchase Invoice" -%}
 	{%- set title = "Debit Note" if doc.is_return else "Purchase Invoice" -%}
 {%- elif dt == "Purchase Order" -%}{%- set title = "Purchase Order" -%}
@@ -45,7 +45,7 @@
 	{%- endif -%}
 {%- else -%}{%- set title = dt -%}
 {%- endif -%}
-{%- set no_label = {"Tax Invoice": "Invoice No", "Tax Credit Note": "Credit Note No", "Purchase Invoice": "Invoice No", "Debit Note": "Debit Note No",
+{%- set no_label = {"Tax Invoice": "Invoice No", "Proforma Invoice": "Proforma No", "Tax Credit Note": "Credit Note No", "Purchase Invoice": "Invoice No", "Debit Note": "Debit Note No",
                     "Purchase Order": "PO No", "Goods Received Note": "GRN No", "Goods Return Note": "Return No",
                     "Material Requisition": "Requisition No", "Quotation": "Quotation No", "Sales Order": "Order No"}.get(title, "Voucher No") -%}
 {#- No DRAFT stamp on any print: drafts go out (to suppliers, customers) before a

@@ -53,6 +53,10 @@ def get_email_draft(doctype, name):
 	if template and frappe.db.exists("Email Template", template):
 		out = frappe.get_doc("Email Template", template).get_formatted_email(doc.as_dict())
 		subject, message = out["subject"], out["message"]
+	if doctype == "Sales Invoice" and doc.docstatus == 0 and not doc.is_return:
+		# A draft prints as a Proforma Invoice, so the email must not call it a tax invoice.
+		subject = subject.replace("Tax Invoice", "Proforma Invoice")
+		message = message.replace("tax invoice", "proforma invoice")
 	sender = frappe.db.get_value("Email Account", {"default_outgoing": 1, "enable_outgoing": 1}, "email_id")
 	return {
 		"recipients": _recipient(doc),
