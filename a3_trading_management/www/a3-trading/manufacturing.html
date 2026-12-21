@@ -562,6 +562,7 @@
 		}).join("") + (unassigned.length ? '<div class="mfg-labour__card mfg-labour__none"><b><i class="fa-solid fa-user-slash"></i> No labour assigned</b><br>' + esc(unassigned.join(", ")) + '</div>' : '') + '</div>';
 	}
 
+	function inspectUrl(name) { return "/a3-trading/quality?inspect=" + encodeURIComponent(name); }
 	function actionArea(o) {
 		if (o.stage === "Delivery" && o.stock_pending) {
 			return '<button class="btn btn--primary" style="width:100%;justify-content:center;margin-top:14px" id="post-stock-btn"><i class="fa-solid fa-boxes-stacked"></i> Post stock now</button>';
@@ -572,7 +573,10 @@
 		var label = o.next_stage === "Delivery"
 			? '<i class="fa-solid fa-truck-ramp-box"></i> Deliver &amp; Add to Stock'
 			: '<i class="fa-solid fa-arrow-right"></i> Move to ' + esc(o.next_stage);
-		return '<textarea class="mfg-note" id="stage-notes" rows="1" placeholder="Transition note (optional)…"></textarea>' +
+		var status = (o.quality || {}).status, inspect = o.stage === "QC" && status !== "Accepted"
+			? '<a class="btn btn--primary" style="width:100%;justify-content:center;margin-top:14px" href="' + inspectUrl(o.name) + '"><i class="fa-solid fa-clipboard-check"></i> ' + (status === "Rejected" ? "Re-inspect" : "Inspect") + ' (QC)</a>' : "";
+		if (inspect && status === "Rejected") return inspect;   // failed: cannot be delivered until it passes
+		return inspect + '<textarea class="mfg-note" id="stage-notes" rows="1" placeholder="Transition note (optional)…"></textarea>' +
 			'<button class="btn btn--primary" style="width:100%;justify-content:center;margin-top:10px" id="advance-btn">' + label + '</button>';
 	}
 
@@ -658,7 +662,7 @@
 				["Quality Inspection", o.quality ? o.quality.name + " · " + o.quality.status : (o.stage === "QC" ? "Waiting — passed when moved to Delivery" : "—")]
 			]) +
 			deliveryTable(o) +
-			(o.stage === "QC" && o.quality && o.quality.status === "Rejected" ? '<div class="mfg-warn"><i class="fa-solid fa-triangle-exclamation"></i> Failed QC. Re-inspect it on the <a href="/a3-trading/quality">Quality</a> screen before delivery.</div>' : '') +
+			(o.stage === "QC" && o.quality && o.quality.status === "Rejected" ? '<div class="mfg-warn"><i class="fa-solid fa-triangle-exclamation"></i> Failed QC. Re-inspect it before delivery.</div>' : '') +
 			((o.owed || []).length ? '<div class="mfg-warn"><i class="fa-solid fa-hourglass-half"></i> <b>Owed material</b> — not bought yet; shown as negative stock. It does not stop delivery: when it is bought it is cut and issued to this work order automatically.<ul style="margin:6px 0 0 18px">' +
 				o.owed.map(function (w) {
 					return "<li>" + esc(w.item_name || w.item_code) + ": " + (w.kind === "sheet"
@@ -870,7 +874,11 @@
 		if (sheetChoices) args.sheet_choices = sheetChoices;
 		if (ALLOW_SHORT && detail && detail.stage_index === 0) args.allow_shortage = 1;
 		return callMethod(API + "advance_stage", args)
-			.then(function (o) { renderDetail(o); refresh(true); if (o && o.owed_note) alert(o.owed_note); })
+			.then(function (o) {
+				// Reaching QC opens its inspection on the Quality screen, which comes back here.
+				if (o && o.stage === "QC") { location.href = inspectUrl(o.name); return; }
+				renderDetail(o); refresh(true); if (o && o.owed_note) alert(o.owed_note);
+			})
 			.catch(function (e) { alert("Could not advance: " + e.message); if (btn) { btn.disabled = false; renderDetail(detail, false); } });
 	}
 

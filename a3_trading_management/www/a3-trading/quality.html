@@ -598,6 +598,14 @@
 		post("get_template_parameters", { template: t }).then(renderReadings).catch(function (e) { showErr("qc-err", e); });
 	});
 	document.querySelectorAll("[data-inspect]").forEach(function (b) { b.addEventListener("click", function () { openInspect(b.dataset); }); });
+	// Sent here by the Manufacturing screen (?inspect=<work order>): open its
+	// inspection, and go back there once it is recorded.
+	var INSPECT = new URLSearchParams(location.search).get("inspect");
+	if (INSPECT) {
+		// Clean address, so a reload or Back does not reopen the pop-up.
+		var clean = new URL(location.href); clean.searchParams.delete("inspect"); history.replaceState(null, "", clean);
+		openInspect({ type: "Work Order", name: INSPECT });
+	}
 	$("qc-save").addEventListener("click", function () {
 		if (!FORM) return;
 		var res = overall(); if (!res) return;
@@ -614,8 +622,9 @@
 			readings: JSON.stringify(readings), status: VERDICT, remarks: $("qc-remarks").value,
 			deliver: FORM.can_deliver && res === "Accepted" && $("qc-deliver").checked ? 1 : 0
 		}).then(function (r) {
-			if (r.stock_warning) alert(r.name + " recorded, and the work order moved to Delivery, but stock was not posted: " + String(r.stock_warning).replace(/<[^>]+>/g, ""));
-			reloadOn("done");
+			if (r.stock_warning) alert(r.name + " recorded" + (r.delivered ? ", and the work order moved to Delivery, but stock was not posted: " : ". ") + String(r.stock_warning).replace(/<[^>]+>/g, ""));
+			if (FORM.reference_name === INSPECT) location.href = "/a3-trading/manufacturing?wo=" + encodeURIComponent(INSPECT);
+			else reloadOn("done");
 		}).catch(function (e) { showErr("qc-err", e); busy(btn, false, label); });
 	});
 
