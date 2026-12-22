@@ -1009,6 +1009,7 @@ def _wo_rows():
             "status",
             "docstatus",
             "bom_no",
+            "sales_order",
             "custom_production_stage",
             "planned_start_date",
             "expected_delivery_date",
@@ -1047,12 +1048,16 @@ def _progress(stage, docstatus):
 def list_work_orders(search=None):
     """Rows for the left-hand Work Orders list."""
     rows = _wo_rows()
+    # Built for a sales order: the card names its customer.
+    customers = dict(frappe.get_all("Sales Order", filters={"name": ["in", list({r.sales_order for r in rows if r.sales_order}) or [""]]},
+                                    fields=["name", "customer_name"], as_list=True))
     q = (search or "").strip().lower()
     out = []
     for r in rows:
         stage = r.custom_production_stage or "Material"
         label = r.item_name or r.production_item or r.name
-        if q and q not in (label + " " + (r.name or "")).lower():
+        customer = customers.get(r.sales_order) or ""
+        if q and q not in (label + " " + (r.name or "") + " " + customer).lower():
             continue
         out.append(
             {
@@ -1067,6 +1072,7 @@ def list_work_orders(search=None):
                 "badge": _STAGE_BADGE.get(stage, "badge--soft"),
                 "progress": _progress(stage, r.docstatus),
                 "bom": r.bom_no,
+                "customer": customer,
             }
         )
     return out

@@ -435,9 +435,10 @@
 		listEl.innerHTML = (rows || []).map(function (o) {
 			return '<div class="tc-row' + (current === o.name ? ' is-active' : '') + '" data-id="' + esc(o.name) + '"' +
 				' data-row data-f-stage="' + esc(o.stage) + '"' +
-				' data-search="' + esc((o.item_name + " " + o.name).toLowerCase()) + '">' +
+				' data-search="' + esc((o.item_name + " " + o.name + " " + (o.customer || "")).toLowerCase()) + '">' +
 				'<div class="row-between"><div class="list-row__title">' + esc(o.item_name) + '</div><span class="badge ' + o.badge + '">' + esc(o.status) + '</span></div>' +
 				'<div class="sub">' + esc(o.name) + ' · Qty ' + o.qty + '</div>' +
+				(o.customer ? '<div class="sub" style="font-weight:600">' + esc(o.customer) + '</div>' : '') +
 				'<div class="bar"><span style="width:' + o.progress + '%"></span></div>' +
 				'<div class="muted" style="font-size:11px;margin-top:5px">' + esc(o.stage) + ' · ' + o.progress + '%</div></div>';
 		}).join("") || '<div class="empty">No work orders yet. Click “New” to manufacture an item.</div>';
@@ -640,7 +641,7 @@
 
 		detailEl.innerHTML =
 			'<div class="row-between" style="margin-bottom:14px"><div><div style="font-weight:800;font-size:16px">' + esc(o.item_name) + '</div>' +
-			'<div class="muted">Qty ' + o.qty + ' · ' + esc(o.bom || "") + '</div></div>' +
+			'<div class="muted">' + (o.customer ? esc(o.customer) + ' · ' : '') + 'Qty ' + o.qty + ' · ' + esc(o.bom || "") + '</div></div>' +
 			'<div style="display:flex;gap:8px;align-items:center">' +
 			'<a class="btn btn--outline btn--sm" href="/a3-trading/workshop-print?workorder=' + encodeURIComponent(o.name) + '" target="_blank" rel="noopener" title="Print Traveler"><i class="fa-solid fa-print"></i> Print</a>' +
 			'<span class="badge ' + o.badge + '">' + esc(o.status) + '</span></div></div>' +
