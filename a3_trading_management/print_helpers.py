@@ -9,7 +9,7 @@ _STAMP = None
 
 def rli_stamp(height=92, style=""):
 	"""The company stamp (Redlines International Trading L.L.C) as an <img> with the
-	PNG inlined, so it shows in the browser preview and in the PDF alike without
+	PNG inlined (size !important: the preview CSS stretches table images), so it shows in the browser preview and in the PDF alike without
 	wkhtmltopdf having to fetch a URL. Transparent background: it sits over the
 	signature line like a real stamp."""
 	global _STAMP
@@ -18,7 +18,7 @@ def rli_stamp(height=92, style=""):
 		with open(path, "rb") as f:
 			_STAMP = base64.b64encode(f.read()).decode()
 	return Markup(
-		'<img class="rli-stamp" alt="Company stamp" src="data:image/png;base64,%s" style="height:%dpx;width:%dpx;%s">'
+		'<img class="rli-stamp" alt="Company stamp" src="data:image/png;base64,%s" style="height:%dpx !important;width:%dpx !important;%s">'
 		% (_STAMP, int(height), int(height), style)
 	)
 

@@ -122,6 +122,12 @@
 <div id="footer-html" class="visible-pdf">
 	{%- if not no_letterhead and footer %}<div class="letter-head-footer">{{ footer }}</div>{% endif %}
 </div>
+{#- Screen preview only (the PDF prints the footer at every page foot): put the
+    footer at the bottom of the page, as in the PDF, not under the letter head. -#}
+<style>@media screen {
+	.print-format { display: flex; flex-direction: column; }
+	.print-format > #footer-html { order: 1; margin-top: auto !important; padding-top: 20px; }
+}</style>
 <style>
 	.rp { font-family: Arial, Helvetica, sans-serif; font-size: 11.5px; color: #444; line-height: 1.6; }
 	.rp b, .rp .bold { color: #333; font-weight: bold; }
@@ -238,9 +244,9 @@
 	{%- set ns = namespace(qty=0) %}
 	<table class="rp-t rp-priced">
 		<thead><tr>
-			<th class="ctr" style="width:4%">#</th><th style="width:27%">Items</th><th style="width:20%">Description</th><th class="ctr" style="width:7%">Qty</th>
-			<th class="num" style="width:10%">Rate</th><th class="num" style="width:11%">Amount</th><th class="ctr" style="width:6%">VAT</th>
-			<th class="num" style="width:7%">VAT<br>Amount</th><th class="num" style="width:11%">Total<br>Amount</th>
+			<th class="ctr" style="width:4%">#</th><th style="width:21%">Items</th><th style="width:17%">Description</th><th class="ctr" style="width:6%">Qty</th>
+			<th class="num" style="width:11%">Rate</th><th class="num" style="width:12%">Amount</th><th class="ctr" style="width:5%">VAT</th>
+			<th class="num" style="width:11%">VAT<br>Amount</th><th class="num" style="width:13%">Total<br>Amount</th>
 		</tr></thead>
 		<tbody>
 		{%- for it in doc.items %}
