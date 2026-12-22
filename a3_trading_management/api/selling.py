@@ -258,6 +258,7 @@ def list_deliveries(search=None, limit=200):
 		["name", "customer", "customer_name", "posting_date", "status", "docstatus",
 		 "grand_total", "currency", "per_billed"] + _chassis_field("Delivery Note"),
 		search=search, search_fields=["name", "customer", "customer_name"], limit=limit,
+		order_by="posting_date desc, name desc",
 	)
 
 
