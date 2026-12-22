@@ -217,7 +217,23 @@ def get_document(doctype, name):
 		"currency": doc.get("currency") or _currency(),
 		"head": head, "lines": lines, "editable": doc.docstatus == 0,
 		"can_email": doc.docstatus < 2 and bool(frappe.has_permission(doctype, "email", doc=doc)),
+		"print_remarks": doc.get("custom_print_remarks") or "",
+		"can_remark": doc.docstatus == 0 and doc.meta.has_field("custom_print_remarks")
+		              and bool(frappe.has_permission(doctype, "write", doc=doc)),
 	}
+
+
+@frappe.whitelist()
+def set_print_remarks(doctype, name, remarks=None):
+	"""The remark the print preview adds to a document's print; drafts only."""
+	if doctype not in VIEWABLE:
+		frappe.throw(_("{0} cannot be changed here").format(doctype))
+	doc = frappe.get_doc(doctype, name)
+	doc.check_permission("write")
+	if doc.docstatus != 0:
+		frappe.throw(_("{0} is submitted; remarks can only be added to a draft").format(name))
+	doc.db_set("custom_print_remarks", (remarks or "").strip() or None)
+	return doc.custom_print_remarks
 
 
 @frappe.whitelist()

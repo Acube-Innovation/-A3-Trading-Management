@@ -209,6 +209,15 @@ CUSTOM_FIELDS["Quality Inspection Template"] = [
 	}
 ]
 
+# A note typed on the portal's print preview, printed in the Remarks block of the
+# RLI print. Only while the document is a draft.
+for _dt in ("Material Request", "Purchase Order", "Purchase Receipt", "Purchase Invoice", "Sales Order",
+            "Delivery Note", "Sales Invoice", "Payment Entry", "Quotation", "Journal Entry"):
+	CUSTOM_FIELDS.setdefault(_dt, []).append({
+		"fieldname": "custom_print_remarks", "fieldtype": "Small Text", "label": "Print Remarks",
+		"allow_on_submit": 0, "no_copy": 1, "description": "Printed in the Remarks section of the document.",
+	})
+
 # Fields added earlier and since replaced; dropped on migrate.
 RETIRED_FIELDS = [("Quality Inspection Template", "custom_default_for")]
 

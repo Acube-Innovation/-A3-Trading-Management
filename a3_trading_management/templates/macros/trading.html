@@ -251,6 +251,9 @@ function requestDeletion(doctype, name) {
 	.td-tabs { display:flex; gap:6px; margin-bottom:10px; }
 	.td-tabs button { border:1px solid var(--border); background:var(--surface, #fff); border-radius:999px; padding:6px 14px; font-size:13px; font-weight:600; cursor:pointer; color:inherit; }
 	.td-tabs button.is-on { background:#ec2e5d; border-color:#ec2e5d; color:#fff; }
+	.td-remark { display:flex; gap:8px; align-items:flex-start; margin-bottom:10px; }
+	.td-remark[hidden] { display:none; }
+	.td-remark textarea { flex:1; min-height:38px; resize:vertical; border:1px solid var(--border); border-radius:8px; padding:8px 10px; font:inherit; font-size:13px; }
 	.td-print { width:100%; height:min(72vh, 1000px); border:1px solid var(--border); border-radius:8px; background:#e9ecf0; display:block; }
 	.td-kv { display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:8px 16px; margin-bottom:12px; font-size:13.5px; }
 	.td-kv div span { display:block; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
@@ -424,7 +427,8 @@ function requestDeletion(doctype, name) {
 		document.getElementById("td-view-body").innerHTML = printable
 			? '<div class="td-tabs"><button type="button" class="is-on" data-td-tab="print"><i class="fa-solid fa-file-lines"></i> Print view</button>' +
 				'<button type="button" data-td-tab="details"><i class="fa-solid fa-list"></i> Details</button></div>' +
-				'<div data-td-pane="print"><iframe class="td-print" title="' + esc(doctype + " " + name) + '" src="' + printUrl(doctype, name) + '"></iframe></div>' +
+				'<div data-td-pane="print"><div class="td-remark" id="td-remark" hidden><textarea id="td-remark-text" rows="2" placeholder="Remarks to print on this document"></textarea>' +
+				'<button type="button" class="btn btn--outline btn--sm" id="td-remark-save"><i class="fa-solid fa-floppy-disk"></i> Save to print</button></div><iframe class="td-print" title="' + esc(doctype + " " + name) + '" src="' + printUrl(doctype, name) + '"></iframe></div>' +
 				'<div data-td-pane="details" hidden><div class="empty">Loading…</div></div>'
 			: '<div data-td-pane="details"><div class="empty">Loading…</div></div>';
 		// The print page's own Print / Get PDF bar repeats the buttons below.
@@ -472,6 +476,19 @@ function requestDeletion(doctype, name) {
 				'<div style="overflow-x:auto"><table class="td-lines"><thead><tr>' + th + '</tr></thead><tbody>' + (rows || '<tr><td colspan="' + cols.length + '" class="muted">No lines</td></tr>') + '</tbody></table></div>' +
 				'<div class="td-err" id="td-view-err"></div>';
 			var foot = document.getElementById("td-view-foot");
+			// Remarks typed here print in the Remarks block (drafts only).
+			var rm = document.getElementById("td-remark");
+			if (rm && d.can_remark) {
+				rm.hidden = false;
+				document.getElementById("td-remark-text").value = d.print_remarks || "";
+				document.getElementById("td-remark-save").addEventListener("click", function () {
+					var b = this; b.disabled = true;
+					call(COMMON + "set_print_remarks", { doctype: doctype, name: name, remarks: document.getElementById("td-remark-text").value })
+						.then(function () { var f = document.querySelector("#td-view-body .td-print"); f.src = printUrl(doctype, name, "&_r=" + Date.now()); b.innerHTML = '<i class="fa-solid fa-check"></i> Saved'; })
+						.catch(function (e) { alert(errText(e)); })
+						.then(function () { b.disabled = false; setTimeout(function () { b.innerHTML = '<i class="fa-solid fa-floppy-disk"></i> Save to print'; }, 1500); });
+				});
+			}
 			// Email only for a reader allowed to email this document.
 			if (d.can_email && EMAILABLE.indexOf(doctype) >= 0 && !document.getElementById("td-email-doc")) {
 				foot.insertAdjacentHTML("afterbegin", '<button type="button" class="btn btn--outline" id="td-email-doc"><i class="fa-solid fa-envelope"></i> Email</button>');
