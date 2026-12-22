@@ -402,9 +402,10 @@
 	{%- set note = doc.get("remarks") if dt in ("Payment Entry", "Purchase Invoice", "Sales Invoice") else (doc.get("user_remark") if dt == "Journal Entry" else None) -%}
 	{%- if note and (note.startswith("Amount ") or note.startswith("Against Supplier Invoice")) %}{% set note = None %}{% endif -%}
 	{%- set note = doc.get("custom_print_remarks") or note -%}
-	{%- if dt not in ("Purchase Receipt", "Material Request") or note %}
+	{#- Nothing to say: no Remarks section (ERPNext stores "No Remarks" itself). #}
+	{%- if note and note | trim != "No Remarks" %}
 	<h4>Remarks</h4>
-	<div style="white-space:pre-wrap">{{ note or "No Remarks" }}</div>
+	<div style="white-space:pre-wrap">{{ note }}</div>
 	{%- endif %}
 	{#- A Quotation prints its terms on a page of their own after the signatures. #}
 	{%- if has_text(doc.get("terms")) and dt != "Quotation" %}
