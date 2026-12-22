@@ -122,12 +122,13 @@
 <div id="footer-html" class="visible-pdf">
 	{%- if not no_letterhead and footer %}<div class="letter-head-footer">{{ footer }}</div>{% endif %}
 </div>
-{#- Screen preview only (the PDF prints the footer at every page foot): put the
-    footer at the bottom of the page, as in the PDF, not under the letter head. -#}
-<style>@media screen {
+{#- Browser view and browser print (the PDF places the footer itself): the footer
+    goes at the page foot, as in the PDF, not under the letter head. -#}
+<style>
 	.print-format { display: flex; flex-direction: column; }
 	.print-format > #footer-html { order: 1; margin-top: auto !important; padding-top: 20px; }
-}</style>
+	@media print { .print-format { min-height: calc(100vh - 2px); } }
+</style>
 <style>
 	.rp { font-family: Arial, Helvetica, sans-serif; font-size: 11.5px; color: #444; line-height: 1.6; }
 	.rp b, .rp .bold { color: #333; font-weight: bold; }
