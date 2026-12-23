@@ -158,12 +158,37 @@ def list_sales_orders(search=None, status=None, limit=200):
 		filters=filters, search=search, search_fields=["name", "customer", "customer_name"],
 		limit=limit,
 	)
+	# Build is offered only while a trailer on the order still has units to build
+	# (same balance the Build pop-up uses).
+	from a3_trading_management.api.manufacturing import so_build_balance
+	submitted = [r["name"] for r in out if r["docstatus"] == 1]
+	pairs = frappe.get_all("Sales Order Item", filters={
+		"parent": ["in", submitted or [""]], "item_code": ["in", _trailer_codes() or [""]]},
+		fields=["parent", "item_code"], distinct=True)
+	to_build = {p.parent for p in pairs if so_build_balance(p.parent, p.item_code)[3] > 0}
+	trailers = set(_trailer_codes())
+	lines = {}
+	for d in frappe.get_all("Sales Order Item", filters={"parent": ["in", [r["name"] for r in out] or [""]]},
+	                        fields=["parent", "item_code", "item_name", "qty"], order_by="idx asc"):
+		d["is_trailer"] = d.item_code in trailers
+		lines.setdefault(d.parent, []).append(d)
+	serials = frappe.get_all("Trailer Serial", filters={"sales_order": ["in", [r["name"] for r in out] or [""]]},
+	                         fields=["name", "sales_order", "chassis_number", "status"],
+	                         order_by="chassis_number asc") if _has_serial_field("sales_order") else []
+	# The customer's own chassis number is kept on the delivery note that shipped the trailer.
+	cust_chassis = dict(frappe.get_all("Delivery Note", filters={"docstatus": ["<", 2],
+		"custom_chassis_number": ["in", [s.chassis_number for s in serials if s.chassis_number] or [""]]},
+		fields=["custom_chassis_number", "custom_customer_chassis_number"], as_list=True))
 	for r in out:
-		r["reserved_serials"] = frappe.get_all(
-			"Trailer Serial", filters={"sales_order": r["name"]},
-			fields=["name", "chassis_number", "status"],
-		) if _has_serial_field("sales_order") else []
+		r["can_build"] = r["name"] in to_build
+		r["lines"] = lines.get(r["name"], [])
+		r["reserved_serials"] = [dict(s, customer_chassis=cust_chassis.get(s.chassis_number) or "")
+		                         for s in serials if s.sales_order == r["name"]]
 	return out
+
+
+def _trailer_codes():
+	return frappe.get_all("Item", filters={"custom_is_trailer": 1}, pluck="name")
 
 
 @frappe.whitelist()
@@ -207,8 +232,8 @@ def get_build_options(sales_order):
 	so.check_permission("read")
 	items = []
 	for code in dict.fromkeys(d.item_code for d in so.items):
-		if not frappe.get_cached_value("Item", code, "is_stock_item"):
-			continue
+		if not frappe.get_cached_value("Item", code, "custom_is_trailer"):
+			continue  # only trailers are built; tyres and parts come from stock
 		left = so_build_balance(so.name, code)[3]
 		if left > 0:
 			items.append({"item_code": code, "item_name": frappe.get_cached_value("Item", code, "item_name") or code,

@@ -46,7 +46,7 @@
 	<table class="table" id="tf-table">
 		<thead><tr>
 			<th>Order</th><th>Customer</th><th>Date</th><th>Delivery</th>
-			<th class="num">Total</th><th>Reserved Trailer</th><th>Status</th><th>Action</th>
+			<th>Item</th><th class="num">Total</th><th>Reserved Trailer</th><th>Status</th><th>Action</th>
 		</tr></thead>
 		<tbody>
 		{%- for o in orders %}
@@ -56,9 +56,14 @@
 				<td>{{ o.customer_name or o.customer }}</td>
 				<td>{{ frappe.utils.formatdate(o.transaction_date, "dd MMM yyyy") }}</td>
 				<td>{{ frappe.utils.formatdate(o.delivery_date, "dd MMM yyyy") if o.delivery_date else "—" }}</td>
+				<td>{%- set tl = o.lines | selectattr("is_trailer") | list %}
+					{%- for l in tl %}<div>{{ l.item_name or l.item_code }} <b>&times; {{ "%g" | format(l.qty or 0) }}</b></div>{% endfor %}
+					{%- if not tl and o.lines %}<div>{{ o.lines[0].item_name or o.lines[0].item_code }}</div>{% endif %}
+					{%- set more = (o.lines | length) - ((tl | length) or (1 if o.lines else 0)) %}
+					{%- if more > 0 %}<div class="muted">+{{ more }} more</div>{% endif %}</td>
 				<td class="num">{{ frappe.utils.fmt_money(o.grand_total, currency=o.currency) }}</td>
 				<td>{%- if o.reserved_serials %}
-						{%- for s in o.reserved_serials %}<div>{{ s.chassis_number }}</div>{% endfor %}
+					<button type="button" class="btn btn--outline btn--sm" title="Show reserved trailers" onclick="showTrailers('{{ o.name }}')"><i class="fa-solid fa-trailer"></i> {{ o.reserved_serials | length }}</button>
 					{%- else %}<span class="muted">none</span>{% endif %}</td>
 				<td>{{ status_pill(o.status, o.docstatus) }}</td>
 				<td style="white-space:nowrap">
@@ -67,7 +72,9 @@
 					<button class="btn btn--primary btn--sm" onclick="submitSO('{{ o.name }}')">Confirm</button>
 					{%- elif o.docstatus == 1 %}
 					<button class="btn btn--outline btn--sm" onclick="reserve('{{ o.name }}')">Reserve</button>
+					{%- if o.can_build %}
 					<button class="btn btn--outline btn--sm" onclick="build('{{ o.name }}')">Build</button>
+					{%- endif %}
 					{%- if (o.per_billed or 0) < 100 and o.status not in ("Closed", "On Hold") %}
 					<button class="btn btn--primary btn--sm" onclick="soInvoice('{{ o.name }}')"><i class="fa-solid fa-file-invoice"></i> Make Invoice</button>
 					{%- endif %}
@@ -86,7 +93,29 @@
 {{ sup_kit() }}
 {% include "templates/includes/so_invoice.html" %}
 {% include "templates/includes/build_order.html" %}
+<div class="modal-overlay" id="rt-modal" role="dialog" aria-modal="true">
+	<div class="modal" style="max-width:640px">
+		<div class="modal__head">
+			<div><h3>Reserved Trailers</h3><div class="sub" id="rt-sub"></div></div>
+			<button type="button" class="modal__close" data-sk-close><i class="fa-solid fa-xmark"></i></button>
+		</div>
+		<div class="modal__body" style="max-height:60vh;overflow:auto">
+			<table class="table"><thead><tr><th>#</th><th>Trailer</th><th>Chassis</th><th>Customer Chassis</th><th>Status</th></tr></thead>
+			<tbody id="rt-body"></tbody></table>
+		</div>
+	</div>
+</div>
 <script>
+var RESERVED = {{ reserved | tojson }};
+function showTrailers(so) {
+	var list = RESERVED[so] || [];
+	document.getElementById("rt-sub").textContent = so + " · " + list.length + " trailer(s)";
+	document.getElementById("rt-body").innerHTML = list.map(function (t, i) {
+		return "<tr><td>" + (i + 1) + "</td><td>" + SK.esc(t.name) + "</td><td><b>" + SK.esc(t.chassis_number || "—") +
+			"</b></td><td>" + SK.esc(t.customer_chassis || "—") + "</td><td>" + SK.esc(t.status || "") + "</td></tr>";
+	}).join("");
+	SK.open("rt-modal");
+}
 var FREE_SERIALS = {{ available | tojson }};
 function submitSO(name) {
 	if (!confirm("Confirm sales order " + name + "?")) return;
