@@ -656,12 +656,12 @@ def list_quotations(search=None, limit=200):
 	)
 	items = {}
 	for i in frappe.get_all("Quotation Item", filters={"parent": ["in", [q["name"] for q in quotes] or [""]]},
-	                        fields=["parent", "item_code", "item_name", "qty", "rate"], order_by="idx"):
+	                        fields=["parent", "item_code", "item_name", "qty", "rate", "is_free_item"], order_by="idx"):
 		items.setdefault(i.parent, []).append(i)
 	for q in quotes:
 		q["items"] = items.get(q["name"], [])
 		# A Supervisor's draft still waiting for prices.
-		q["unpriced"] = q["docstatus"] == 0 and any(not flt(i.rate) for i in q["items"])
+		q["unpriced"] = q["docstatus"] == 0 and any(not flt(i.rate) and not i.is_free_item for i in q["items"])
 	return quotes
 
 
@@ -724,13 +724,13 @@ def price_quotation(name, rates):
 @frappe.whitelist()
 def get_quotation_lines(name):
 	frappe.has_permission("Quotation", "read", doc=name, throw=True)
-	return frappe.get_all("Quotation Item", filters={"parent": name, "parenttype": "Quotation"},
+	return frappe.get_all("Quotation Item", filters={"parent": name, "parenttype": "Quotation", "is_free_item": 0},
 	                      fields=["name", "item_code", "item_name", "qty", "rate"], order_by="idx")
 
 
 @frappe.whitelist()
 def submit_quotation(name):
-	if any(not flt(r) for r in frappe.get_all("Quotation Item", filters={"parent": name}, pluck="rate")):
+	if any(not flt(r) for r in frappe.get_all("Quotation Item", filters={"parent": name, "is_free_item": 0}, pluck="rate")):
 		frappe.throw(_("Every line of {0} needs a rate before it is approved").format(name))
 	return submit_document("Quotation", name)
 
