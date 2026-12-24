@@ -237,14 +237,15 @@ def set_print_remarks(doctype, name, remarks=None):
 
 
 @frappe.whitelist()
-def search_items(search=None, price_list=None, limit=300, purchase=0):
-	"""Stock items for a line editor (the whole list while nothing is typed), with the
-	price from `price_list` when given. `purchase`: every item that can be bought,
-	expenses such as stationery (non-stock items) included."""
+def search_items(search=None, price_list=None, limit=300, purchase=0, stock=0):
+	"""Items for a line editor (the whole list while nothing is typed), with the price
+	from `price_list` when given. Any group, services included, by the same rule as
+	the Desk: items that can be sold, bought (`purchase`) or, for stock entries, held
+	in stock (`stock`). ERPNext refuses any other item on save."""
 	frappe.has_permission("Item", "read", throw=True)
 	like = "%{0}%".format((search or "").strip())
-	filters = {"disabled": 0}
-	filters["is_purchase_item" if cint(purchase) else "is_stock_item"] = 1
+	filters = {"disabled": 0, "has_variants": 0}
+	filters["is_purchase_item" if cint(purchase) else "is_stock_item" if cint(stock) else "is_sales_item"] = 1
 	items = frappe.get_all(
 		"Item", filters=filters,
 		or_filters={"name": ["like", like], "item_name": ["like", like]},

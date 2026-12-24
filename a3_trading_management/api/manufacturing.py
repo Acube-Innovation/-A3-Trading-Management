@@ -1574,6 +1574,9 @@ def advance_stage(name, notes=None, sheet_choices=None, allow_shortage=0):
         # block only when Allow Negative Stock is off.
         _check_unbatched(wo)
         result = _complete_production(wo)
+        from a3_trading_management.api.selling import draft_note_for_build
+
+        result["delivery_note"], result["delivery_note_warning"] = draft_note_for_build(wo)
 
     detail = get_work_order(name)
     detail.update(result)

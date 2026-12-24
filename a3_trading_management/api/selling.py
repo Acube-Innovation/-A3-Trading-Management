@@ -301,17 +301,105 @@ def list_sales_invoices(search=None, status=None, limit=200):
 	)
 
 
+def _draft_notes(sales_order):
+	return frappe.get_all("Delivery Note Item", filters={"against_sales_order": sales_order, "docstatus": 0},
+	                      pluck="parent", distinct=True)
+
+
+def _order_note(sales_order, built_item=None, built_qty=0):
+	"""An unsaved Delivery Note for what the order still has to deliver, less what
+	draft notes already carry (ERPNext's mapping only knows submitted ones).
+
+	With `built_item`: only the units just built, and the same share of the other
+	lines (tyres, fixing...); the note for the last trailer takes all that is left."""
+	from erpnext.selling.doctype.sales_order.sales_order import make_delivery_note
+
+	dn = make_delivery_note(sales_order)
+	drafted = {}
+	for d in frappe.get_all("Delivery Note Item", filters={"against_sales_order": sales_order, "docstatus": 0},
+	                        fields=["so_detail", "qty"]):
+		drafted[d.so_detail] = drafted.get(d.so_detail, 0) + flt(d.qty)
+	for it in dn.items:
+		it.qty = flt(it.qty) - drafted.get(it.so_detail, 0)
+
+	if built_item:
+		trailers = set(_trailer_codes()) | {built_item}
+		units = sum(it.qty for it in dn.items if it.item_code in trailers and it.qty > 0)
+		share = min(flt(built_qty) / units, 1) if units else 0
+		left = flt(built_qty)
+		for it in dn.items:
+			if it.item_code == built_item:
+				it.qty = min(max(it.qty, 0), left)
+				left -= it.qty
+			elif it.item_code in trailers:
+				it.qty = 0
+			else:
+				it.qty = flt(it.qty * share, 0 if it.qty == int(it.qty) else 3)
+		if left == flt(built_qty):
+			dn.items = []
+
+	dn.items = [it for it in dn.items if it.qty > 0]
+	if not dn.items:
+		drafts = _draft_notes(sales_order)
+		frappe.throw(_("{0} is already on draft Delivery Note {1}. Submit it on Delivery Notes.").format(
+			sales_order, ", ".join(drafts)) if drafts else _("{0} has nothing left to deliver.").format(sales_order))
+	for idx, it in enumerate(dn.items, 1):
+		it.idx = idx
+	# The mapping copies the order's whole discount onto every note: a part delivery takes its share.
+	order_total = flt(frappe.db.get_value("Sales Order", sales_order, "total"))
+	if dn.get("discount_amount") and order_total:
+		dn.discount_amount = flt(dn.discount_amount * sum(it.qty * flt(it.rate) for it in dn.items) / order_total, 2)
+	return dn
+
+
+def draft_note_for_build(wo):
+	"""QC passed and the trailer is in stock: a draft Delivery Note for the order the
+	work order was built for, to be submitted when the trailer leaves the yard.
+	Returns (name, warning); a note that cannot be made never stops production."""
+	so = wo.get("sales_order")
+	if not so:
+		return None, None
+	user, messages = frappe.session.user, list(frappe.local.message_log)
+	frappe.db.savepoint("draft_note")
+	try:
+		# Whoever moves the stage (a Supervisor) may not read orders or create notes.
+		frappe.session.user = "Administrator"
+		if frappe.db.get_value("Sales Order", so, "status") in ("Closed", "On Hold"):
+			frappe.throw(_("Sales Order {0} is closed or on hold.").format(so))
+		dn = _order_note(so, wo.production_item, wo.qty)
+		for it in dn.items:
+			if it.item_code == wo.production_item:
+				it.warehouse = wo.fg_warehouse or it.warehouse
+			elif frappe.get_cached_value("Item", it.item_code, "is_stock_item"):
+				it.warehouse = _pick_warehouse(it.item_code, flt(it.qty) * flt(it.conversion_factor or 1), it.warehouse) or it.warehouse
+		_stamp_serial_fields(dn, frappe.get_all("Trailer Serial", filters={
+			"work_order": wo.name, "sales_order": so, "status": "Sold"}, pluck="name", order_by="creation asc"))
+		apply_taxes(dn)
+		dn.flags.ignore_permissions = True
+		dn.insert(ignore_permissions=True)
+		dn.db_set("owner", user, update_modified=False)
+		return dn.name, None
+	except Exception as exc:
+		frappe.db.rollback(save_point="draft_note")
+		frappe.local.message_log = messages
+		frappe.log_error(frappe.get_traceback(), "Draft Delivery Note after QC failed")
+		return None, _("Draft Delivery Note not made: {0}").format(exc)
+	finally:
+		frappe.session.user = user
+
+
 @frappe.whitelist()
 def dispatch_serial(sales_order, serials=None):
 	"""Dispatch a trailer against its serial: a Delivery Note carrying the chassis
 	number, so what leaves the yard is an identified unit."""
 	frappe.has_permission("Delivery Note", "create", throw=True)
-	from erpnext.selling.doctype.sales_order.sales_order import make_delivery_note
-
-	dn = make_delivery_note(sales_order)
+	dn = _order_note(sales_order)
 	if isinstance(serials, str):
 		serials = frappe.parse_json(serials)
-	serials = serials or []
+	gone = set(frappe.get_all("Trailer Serial", filters={"name": ["in", serials or [""]], "status": "Delivered"}, pluck="name"))
+	for name in _draft_notes(sales_order):
+		gone.update(delivered_serials(frappe.get_doc("Delivery Note", name)))
+	serials = [s for s in serials or [] if s not in gone]
 	if serials:
 		_stamp_serial_fields(dn, serials)
 	apply_taxes(dn)
@@ -360,9 +448,7 @@ def dispatch_from_stock(sales_order):
 	"""A draft Delivery Note for an order, taken from stock without a serial: each
 	line from a warehouse that actually holds it."""
 	frappe.has_permission("Delivery Note", "create", throw=True)
-	from erpnext.selling.doctype.sales_order.sales_order import make_delivery_note
-
-	dn = make_delivery_note(sales_order)
+	dn = _order_note(sales_order)
 	for it in dn.items:
 		if not frappe.get_cached_value("Item", it.item_code, "is_stock_item"):
 			continue
@@ -404,17 +490,12 @@ def _stamp_serial_fields(doc, serials):
 	"""Carry the serial and chassis number onto the document (task 24)."""
 	if not serials:
 		return
-	first = serials[0]
-	chassis = frappe.db.get_value("Trailer Serial", first, "chassis_number")
 	if _has_field(doc.doctype, "custom_trailer_serial"):
-		doc.custom_trailer_serial = first
-		doc.custom_chassis_number = chassis
-	# More than one trailer on the note: record them all in the remarks so the
-	# printed note names every unit, not just the first.
-	if len(serials) > 1:
-		names = frappe.get_all("Trailer Serial", filters={"name": ["in", serials]},
-		                       pluck="chassis_number")
-		doc.remarks = (doc.get("remarks") or "") + "\n" + _("Chassis: {0}").format(", ".join(names))
+		doc.custom_trailer_serial = serials[0]
+		# Every chassis on the note, comma-separated: delivered_serials() reads them back.
+		# shortcut: a Data field holds 140 characters (8 trailers); make it Small Text for bigger notes.
+		doc.custom_chassis_number = ", ".join(filter(None, (
+			frappe.db.get_value("Trailer Serial", s, "chassis_number") for s in serials)))
 
 
 def delivered_serials(doc):

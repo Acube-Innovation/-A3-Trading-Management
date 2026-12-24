@@ -878,7 +878,9 @@
 			.then(function (o) {
 				// Reaching QC opens its inspection on the Quality screen, which comes back here.
 				if (o && o.stage === "QC") { location.href = inspectUrl(o.name); return; }
-				renderDetail(o); refresh(true); if (o && o.owed_note) alert(o.owed_note);
+				renderDetail(o); refresh(true);
+				var said = [o && o.owed_note, o && o.delivery_note && "Draft Delivery Note " + o.delivery_note + " created. Submit it when the trailer leaves the yard.", o && o.delivery_note_warning].filter(Boolean);
+				if (said.length) alert(said.join("\n\n"));
 			})
 			.catch(function (e) { alert("Could not advance: " + e.message); if (btn) { btn.disabled = false; renderDetail(detail, false); } });
 	}

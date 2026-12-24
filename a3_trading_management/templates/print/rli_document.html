@@ -243,6 +243,9 @@
 	{#- ------------------------------------------------ lines -#}
 	{%- if dt in ("Sales Invoice", "Sales Order", "Purchase Invoice", "Purchase Order", "Quotation") and show_price %}
 	{%- set ns = namespace(qty=0) %}
+	{#- Rates, amounts and VAT print as on the document, before its discount:
+	    Total + VAT - Discount = Grand Total. Only rates that include VAT print net. -#}
+	{%- set incl = doc.get("taxes") | selectattr("included_in_print_rate") | list if doc.get("taxes") else [] %}
 	<table class="rp-t rp-priced">
 		<thead><tr>
 			<th class="ctr" style="width:4%">#</th><th style="width:21%">Items</th><th style="width:17%">Description</th><th class="ctr" style="width:6%">Qty</th>
@@ -252,7 +255,7 @@
 		<tbody>
 		{%- for it in doc.items %}
 			{%- set rate = vat.get(it.item_code) or vat.get(it.item_name) or 0 -%}
-			{%- set net = it.net_amount if it.net_amount is not none else it.amount -%}
+			{%- set net = it.net_amount if incl else it.amount -%}
 			{%- set tax = (net or 0) * rate / 100 -%}
 			{%- set packed = it.get("stock_uom") == "Nos" and it.uom and it.uom != "Nos" and it.get("stock_qty") -%}
 			{%- set ns.qty = ns.qty + ((it.stock_qty if packed else it.qty) or 0) -%}
@@ -262,7 +265,7 @@
 				<td><b>{{ it.item_name }}</b></td>
 				<td>{{ desc or it.item_name }}{% if dt == "Purchase Order" and it.schedule_date and it.schedule_date != doc.schedule_date %}<div class="sub">by {{ d(it.schedule_date) }}</div>{% endif %}</td>
 				<td class="ctr">{{ q(it.qty) }}{% if it.uom and it.uom != "Nos" %} {{ it.uom }}{% endif %}{% if packed %}<div class="sub">{{ q(it.stock_qty) }} Nos</div>{% endif %}</td>
-				<td class="num">{{ m(it.net_rate if it.net_rate is not none else it.rate) }}</td>
+				<td class="num">{{ m(it.net_rate if incl else it.rate) }}</td>
 				<td class="num">{{ m(net) }}</td>
 				<td class="ctr">{{ q(rate) }}%</td>
 				<td class="num">{{ m(tax) }}</td>
@@ -281,7 +284,7 @@
 		</td>
 		<td>
 			<table class="rp-tot">
-				<tr><td class="lbl">Total</td><td class="num">{{ m(doc.net_total) }}</td></tr>
+				<tr><td class="lbl">Total</td><td class="num">{{ m(doc.net_total if incl else doc.total) }}</td></tr>
 				{%- for t in (doc.get("taxes") or []) if t.tax_amount %}
 				<tr><td class="lbl">{{ "VAT" if "vat" in (t.description or t.account_head or "").lower() else (t.description or t.account_head).split(" @ ")[0] }}</td><td class="num">{{ m(t.tax_amount) }}</td></tr>
 				{%- endfor %}

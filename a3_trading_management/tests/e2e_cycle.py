@@ -109,6 +109,9 @@ def run(company=None, supplier=None, customer=None):
 	handed = built2 and built2[0].status == "Sold" and built2[0].sales_order == so2
 	step(f" 18. On completion its trailer is {'reserved to ' + so2 if handed else 'NOT reserved -- FAIL'}")
 
+	draft = frappe.db.get_value("Delivery Note Item", {"against_sales_order": so2, "docstatus": 0}, "parent")
+	step(f"     Draft delivery note after QC: {draft or 'NOT MADE -- FAIL'}")
+
 	# ---- warranty ---------------------------------------------------------
 	frappe.db.set_value("Trailer Serial", built[0].name, {
 		"warranty_start_date": nowdate(),

@@ -202,7 +202,7 @@ function submitMove(name) {
 // ------------------------------------------------------------------ repack
 var RP = "a3_trading_management.api.repack.", RP_MODE = "cut";
 function rpItems(q) {
-	return tradingCall("a3_trading_management.api._common.search_items", { search: q }).then(function (r) {
+	return tradingCall("a3_trading_management.api._common.search_items", { search: q, stock: 1 }).then(function (r) {
 		return (r || []).map(function (i) { return { label: i.item_name || i.name, sub: i.name + " · " + (i.stock_uom || ""), value: i.name, uom: i.stock_uom || "" }; });
 	});
 }

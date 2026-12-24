@@ -92,6 +92,7 @@ function newRequisition() {
 		columns: [{ key: "item_code", label: "Item", pick: "item", placeholder: "Search item…" }, { key: "qty", label: "Qty", num: true, value: 1, width: "110px" }, { key: "warehouse", label: "To yard", default: {{ (default_warehouse or "") | tojson }} }],
 		validate: function (h, l) { return l.length ? null : "Add at least one item."; },
 		build: function (h, l) { return { items: JSON.stringify(l.map(function (r) { return { item_code: r.item_code, qty: r.qty, warehouse: r.warehouse }; })), schedule_date: h.schedule_date || null }; },
+		purchaseItems: true,
 		method: "a3_trading_management.api.buying.create_requisition"
 	});
 }

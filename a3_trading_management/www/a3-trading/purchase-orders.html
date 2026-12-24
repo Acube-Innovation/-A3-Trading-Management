@@ -101,6 +101,7 @@ function newPurchaseOrder() {
 		total: function (l) { return [["Total", l.reduce(function (s, r) { return s + (Number(r.qty) || 0) * (Number(r.rate) || 0); }, 0).toLocaleString(undefined, { minimumFractionDigits: 2 })]]; },
 		validate: function (h, l) { if (!h.supplier) return "Choose a supplier."; if (!l.length) return "Add at least one item."; if (l.some(function (r) { return !Number(r.rate); })) return "Every line needs a rate."; return null; },
 		build: function (h, l) { return { supplier: h.supplier, schedule_date: h.schedule_date || null, items: JSON.stringify(l.map(function (r) { return { item_code: r.item_code, qty: r.qty, rate: r.rate, warehouse: r.warehouse }; })) }; },
+		purchaseItems: true,
 		method: "a3_trading_management.api.buying.create_purchase_order"
 	});
 }
