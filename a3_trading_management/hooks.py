@@ -119,6 +119,8 @@ doc_events = {
 	# UAE VAT 201 reads VAT Emirate (sales) and Recoverable Standard Rated
 	# Expenses (purchases), which ERPNext otherwise leaves blank.
 	"Sales Invoice": {
+		# One draft per order / delivery line, from the portal and Desk alike.
+		"before_insert": "a3_trading_management.api.selling.block_duplicate_draft",
 		"validate": "a3_trading_management.integrations.uae_vat.sales_invoice_validate",
 	},
 	"Purchase Invoice": {

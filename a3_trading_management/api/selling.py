@@ -463,6 +463,32 @@ def dispatch_from_stock(sales_order):
 	return {"name": dn.name}
 
 
+def block_duplicate_draft(doc, method=None):
+	"""ERPNext counts only submitted invoices as billed, so a second click on Make
+	Invoice used to bill the same lines again. Refuse while a draft already bills
+	them. Two delivery notes of one order are still invoiced separately."""
+	if doc.get("is_return"):
+		return
+	for row in doc.items:
+		if not (row.get("dn_detail") or row.get("so_detail")):
+			continue
+		# Lock the source line, so two clicks at once are checked one after the other.
+		for doctype, name in (("Sales Order Item", row.get("so_detail")), ("Delivery Note Item", row.get("dn_detail"))):
+			if name:
+				frappe.db.get_value(doctype, name, "name", for_update=True)
+		draft = frappe.db.sql(
+			"""select si.name from `tabSales Invoice Item` i join `tabSales Invoice` si on si.name = i.parent
+			where si.docstatus = 0 and si.is_return = 0 and si.name != %(name)s
+				and ((%(dn)s != '' and i.dn_detail = %(dn)s)
+					or (%(so)s != '' and i.so_detail = %(so)s and (%(dn)s = '' or ifnull(i.dn_detail, '') = '')))
+			limit 1 for update""",
+			{"name": doc.name or "", "dn": row.get("dn_detail") or "", "so": row.get("so_detail") or ""})
+		if draft:
+			frappe.throw(_("Draft invoice {0} already bills {1} from {2}. Submit or delete that draft first.").format(
+				draft[0][0], row.item_name or row.item_code, row.get("delivery_note") or row.get("sales_order")),
+				title=_("Already invoiced"))
+
+
 @frappe.whitelist()
 def invoice_delivery(delivery_note):
 	"""Invoice the dispatch, carrying the serial and chassis onto the bill."""
