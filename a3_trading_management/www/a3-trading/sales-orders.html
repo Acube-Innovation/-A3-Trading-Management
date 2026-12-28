@@ -46,7 +46,7 @@
 	<table class="table" id="tf-table">
 		<thead><tr>
 			<th>Order</th><th>Customer</th><th>Date</th><th>Delivery</th>
-			<th>Item</th><th class="num">Total</th><th>Reserved Trailer</th><th>Status</th><th>Action</th>
+			<th>Item</th><th class="num">Total</th><th>Completed Trailer</th><th>Pending Trailer</th><th>Status</th><th>Action</th>
 		</tr></thead>
 		<tbody>
 		{%- for o in orders %}
@@ -62,9 +62,11 @@
 					{%- set more = (o.lines | length) - ((tl | length) or (1 if o.lines else 0)) %}
 					{%- if more > 0 %}<div class="muted">+{{ more }} more</div>{% endif %}</td>
 				<td class="num">{{ frappe.utils.fmt_money(o.grand_total, currency=o.currency) }}</td>
-				<td>{%- if o.reserved_serials %}
-					<button type="button" class="btn btn--outline btn--sm" title="Show reserved trailers" onclick="showTrailers('{{ o.name }}')"><i class="fa-solid fa-trailer"></i> {{ o.reserved_serials | length }}</button>
-					{%- else %}<span class="muted">none</span>{% endif %}</td>
+				<td>{%- if o.trailers_completed %}
+					<button type="button" class="btn btn--outline btn--sm" title="Show completed trailers" onclick="showTrailers('{{ o.name }}')"><i class="fa-solid fa-trailer"></i> {{ "%g" | format(o.trailers_completed) }}</button>
+					{%- else %}<span class="muted">{{ "0" if o.has_trailers else "—" }}</span>{% endif %}</td>
+				<td>{%- if o.has_trailers and o.status != "Closed" %}{% if o.trailers_pending %}<b>{{ "%g" | format(o.trailers_pending) }}</b>{% else %}<span class="muted">0</span>{% endif %}
+					{%- else %}<span class="muted">—</span>{% endif %}</td>
 				<td>{{ status_pill(o.status, o.docstatus) }}</td>
 				<td style="white-space:nowrap">
 					<button type="button" class="btn btn--outline btn--sm" onclick="openDoc('Sales Order', '{{ o.name }}')"><i class="fa-solid fa-eye"></i> View</button>
@@ -96,7 +98,7 @@
 <div class="modal-overlay" id="rt-modal" role="dialog" aria-modal="true">
 	<div class="modal" style="max-width:640px">
 		<div class="modal__head">
-			<div><h3>Reserved Trailers</h3><div class="sub" id="rt-sub"></div></div>
+			<div><h3>Completed Trailers</h3><div class="sub" id="rt-sub"></div></div>
 			<button type="button" class="modal__close" data-sk-close><i class="fa-solid fa-xmark"></i></button>
 		</div>
 		<div class="modal__body" style="max-height:60vh;overflow:auto">
@@ -106,14 +108,14 @@
 	</div>
 </div>
 <script>
-var RESERVED = {{ reserved | tojson }};
+var COMPLETED = {{ completed | tojson }};
 function showTrailers(so) {
-	var list = RESERVED[so] || [];
-	document.getElementById("rt-sub").textContent = so + " · " + list.length + " trailer(s)";
+	var list = COMPLETED[so].serials, count = COMPLETED[so].count, unnumbered = count - list.length;
+	document.getElementById("rt-sub").textContent = so + " · " + count + " trailer(s)";
 	document.getElementById("rt-body").innerHTML = list.map(function (t, i) {
 		return "<tr><td>" + (i + 1) + "</td><td>" + SK.esc(t.name) + "</td><td><b>" + SK.esc(t.chassis_number || "—") +
 			"</b></td><td>" + SK.esc(t.customer_chassis || "—") + "</td><td>" + SK.esc(t.status || "") + "</td></tr>";
-	}).join("");
+	}).join("") + (unnumbered > 0 ? '<tr><td colspan="5" class="muted">' + unnumbered + " delivered from stock without a serial number</td></tr>" : "");
 	SK.open("rt-modal");
 }
 var FREE_SERIALS = {{ available | tojson }};

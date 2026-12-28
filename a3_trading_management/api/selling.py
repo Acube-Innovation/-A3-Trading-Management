@@ -169,7 +169,7 @@ def list_sales_orders(search=None, status=None, limit=200):
 	trailers = set(_trailer_codes())
 	lines = {}
 	for d in frappe.get_all("Sales Order Item", filters={"parent": ["in", [r["name"] for r in out] or [""]]},
-	                        fields=["parent", "item_code", "item_name", "qty"], order_by="idx asc"):
+	                        fields=["parent", "item_code", "item_name", "qty", "delivered_qty"], order_by="idx asc"):
 		d["is_trailer"] = d.item_code in trailers
 		lines.setdefault(d.parent, []).append(d)
 	serials = frappe.get_all("Trailer Serial", filters={"sales_order": ["in", [r["name"] for r in out] or [""]]},
@@ -182,9 +182,23 @@ def list_sales_orders(search=None, status=None, limit=200):
 	for r in out:
 		r["can_build"] = r["name"] in to_build
 		r["lines"] = lines.get(r["name"], [])
+		tl = [d for d in r["lines"] if d["is_trailer"]]
+		r["completed_serials"] = [dict(s, customer_chassis=cust_chassis.get(s.chassis_number) or "")
+		                          for s in serials if s.sales_order == r["name"] and s.status in ("Sold", "Delivered")]
+		r["trailers_completed"], r["trailers_pending"] = trailer_progress(
+			sum(flt(d.qty) for d in tl), sum(flt(d.delivered_qty) for d in tl),
+			[s["status"] for s in r["completed_serials"]])
+		r["has_trailers"] = bool(tl) and r["docstatus"] < 2
 		r["reserved_serials"] = [dict(s, customer_chassis=cust_chassis.get(s.chassis_number) or "")
 		                         for s in serials if s.sales_order == r["name"]]
 	return out
+
+
+def trailer_progress(ordered, delivered, serial_statuses):
+	"""(completed, pending) trailers of an order. Trailers delivered from opening stock
+	have no serial, so the delivered quantity counts when it is above the serials'."""
+	completed = serial_statuses.count("Sold") + max(serial_statuses.count("Delivered"), delivered)
+	return completed, max(ordered - completed, 0)
 
 
 def _trailer_codes():
@@ -664,8 +678,8 @@ def create_sales_order(customer, items, delivery_date=None, company=None):
 #
 # The Supervisor drafts a quotation without prices (supervisor_portal); Sales
 # makes priced ones here, opens the Supervisor's drafts to price them, approves
-# them (submit, Super Admin only through submit_guard) and turns an accepted
-# one into a Sales Order. This module is not on the Supervisor's API allowlist,
+# them (submit, Super Admin only through submit_guard, after a Supervisor's own
+# approval), which makes the draft Sales Order. This module is not on the Supervisor's API allowlist,
 # so prices never reach them.
 # ---------------------------------------------------------------------------
 
@@ -675,7 +689,7 @@ def list_quotations(search=None, limit=200):
 	quotes = rows(
 		"Quotation",
 		["name", "party_name", "customer_name", "transaction_date", "valid_till",
-		 "status", "docstatus", "grand_total", "currency", "owner"],
+		 "status", "docstatus", "grand_total", "currency", "owner", "custom_supervisor_approved_by"],
 		filters={"quotation_to": "Customer"}, search=search,
 		search_fields=["name", "party_name", "customer_name"], limit=limit,
 		order_by="transaction_date desc, modified desc",
@@ -684,8 +698,12 @@ def list_quotations(search=None, limit=200):
 	for i in frappe.get_all("Quotation Item", filters={"parent": ["in", [q["name"] for q in quotes] or [""]]},
 	                        fields=["parent", "item_code", "item_name", "qty", "rate", "is_free_item"], order_by="idx"):
 		items.setdefault(i.parent, []).append(i)
+	drafts = dict(frappe.get_all("Sales Order Item", filters={
+		"docstatus": 0, "prevdoc_docname": ["in", [q["name"] for q in quotes] or [""]]},
+		fields=["prevdoc_docname", "parent"], as_list=True))
 	for q in quotes:
 		q["items"] = items.get(q["name"], [])
+		q["draft_order"] = drafts.get(q["name"])
 		# A Supervisor's draft still waiting for prices.
 		q["unpriced"] = q["docstatus"] == 0 and any(not flt(i.rate) and not i.is_free_item for i in q["items"])
 	return quotes
@@ -763,13 +781,30 @@ def submit_quotation(name):
 
 @frappe.whitelist()
 def make_sales_order_from_quotation(name, delivery_date=None):
-	"""The customer accepted: a draft Sales Order from the approved quotation, mapped the
-	standard way so terms, print sections and taxes come across."""
+	"""For what an approved quotation still has to order: one approved before orders were
+	made automatically, or whose order was deleted or covered only a part."""
 	frappe.has_permission("Sales Order", "create", throw=True)
-	from erpnext.selling.doctype.quotation.quotation import make_sales_order
-
 	if frappe.db.get_value("Quotation", name, "docstatus") != 1:
 		frappe.throw(_("Approve quotation {0} before turning it into an order").format(name))
+	draft = frappe.db.get_value("Sales Order Item", {"prevdoc_docname": name, "docstatus": 0}, "parent")
+	if draft:
+		frappe.throw(_("Quotation {0} is already on draft Sales Order {1}").format(name, draft))
+	so = _order_from_quotation(name, delivery_date)
+	frappe.db.commit()
+	return {"name": so.name, "grand_total": so.grand_total}
+
+
+def order_on_quotation_submit(doc, method=None):
+	"""Quotation on_submit, from the portal and the Desk alike. If the order cannot be
+	made, the error stops the approval too. A Lead has no customer to order for yet."""
+	if doc.quotation_to == "Customer":
+		_order_from_quotation(doc.name)
+
+
+def _order_from_quotation(name, delivery_date=None):
+	"""A draft Sales Order, mapped the standard way so terms, print sections and taxes come across."""
+	from erpnext.selling.doctype.quotation.quotation import make_sales_order
+
 	so = make_sales_order(name)
 	so.transaction_date = nowdate()
 	so.delivery_date = delivery_date or frappe.utils.add_days(nowdate(), 7)
@@ -779,8 +814,7 @@ def make_sales_order_from_quotation(name, delivery_date=None):
 		if fg and frappe.db.get_value("Item", row.item_code, "custom_is_trailer"):
 			row.warehouse = fg
 	so.insert()
-	frappe.db.commit()
-	return {"name": so.name, "grand_total": so.grand_total}
+	return so
 
 
 @frappe.whitelist()

@@ -110,7 +110,12 @@ doc_events = {
 		"validate": "a3_trading_management.integrations.print_sections.fill_from_templates",
 	},
 	"Quotation": {
-		"validate": "a3_trading_management.integrations.print_sections.fill_from_templates",
+		"validate": [
+			"a3_trading_management.integrations.print_sections.fill_from_templates",
+			"a3_trading_management.api.submit_guard.keep_supervisor_approval",
+		],
+		# Approved by the Super Admin: its draft Sales Order is made with it.
+		"on_submit": "a3_trading_management.api.selling.order_on_quotation_submit",
 	},
 	# Materials never bought on a bill are costed at valuation, not 0.
 	"BOM": {

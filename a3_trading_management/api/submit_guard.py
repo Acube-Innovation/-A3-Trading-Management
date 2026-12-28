@@ -11,6 +11,7 @@ overtime) are not in the list: production submits those as it moves."""
 
 import frappe
 from frappe import _
+from frappe.utils import flt
 
 SUPER_ADMIN_ROLE = "Super Admin"
 
@@ -38,11 +39,26 @@ def before_submit(doc, method=None):
 		return
 	if frappe.flags.in_install or frappe.flags.in_migrate or frappe.flags.in_patch or frappe.flags.in_test:
 		return
-	if can_submit():
-		return
-	frappe.throw(
-		_("Submission only for Super Admin. {0} {1} stays saved as a draft; ask a Super Admin to submit it.").format(
-			_(doc.doctype), doc.name),
-		frappe.PermissionError,
-		title=_("Submission only for Super Admin"),
-	)
+	if not can_submit():
+		frappe.throw(
+			_("Submission only for Super Admin. {0} {1} stays saved as a draft; ask a Super Admin to submit it.").format(
+				_(doc.doctype), doc.name),
+			frappe.PermissionError,
+			title=_("Submission only for Super Admin"),
+		)
+	if doc.doctype == "Quotation" and not doc.custom_supervisor_approved_by:
+		frappe.throw(
+			_("A Supervisor approves {0} first, on the portal's Quotations page; then a Super Admin submits it.").format(doc.name),
+			title=_("Supervisor approval needed"),
+		)
+
+
+def keep_supervisor_approval(doc, method=None):
+	"""Quotation validate: the approval cannot be typed in, and it lapses when the
+	customer, the items or the quantities change. Pricing does not touch it."""
+	def approved_part(d):
+		return d.party_name, [(i.item_code, flt(i.qty)) for i in d.items if not i.is_free_item]
+
+	before = doc.get_doc_before_save()
+	unchanged = before and approved_part(before) == approved_part(doc)
+	doc.custom_supervisor_approved_by = before.custom_supervisor_approved_by if unchanged else None

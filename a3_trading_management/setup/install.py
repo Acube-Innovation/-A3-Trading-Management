@@ -100,6 +100,19 @@ PRINT_SECTION_FIELDS = [
 for _dt in ("Quotation", "Sales Order"):
 	CUSTOM_FIELDS[_dt] = CUSTOM_FIELDS.get(_dt, []) + [dict(f) for f in PRINT_SECTION_FIELDS]
 
+# 28 Dec 2026 (user): a Supervisor approves the draft, then a Super Admin submits it
+# (api/submit_guard). Set only by supervisor_portal.approve_quotation.
+CUSTOM_FIELDS["Quotation"].append({
+	"fieldname": "custom_supervisor_approved_by",
+	"fieldtype": "Link",
+	"options": "User",
+	"label": "Supervisor Approved By",
+	"insert_after": "valid_till",
+	"read_only": 1,
+	"no_copy": 1,
+	"print_hide": 1,
+})
+
 # The customer's own number for the trailer (fleet / plate sticker, e.g. TRK-SK-343),
 # printed next to our chassis number on the RLI Delivery Note (5 Nov 2026).
 CUSTOM_FIELDS["Delivery Note"].append({

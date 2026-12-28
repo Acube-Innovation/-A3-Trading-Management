@@ -3,14 +3,15 @@
 
 {% block page_content %}
 {#- Two views of one list. The Supervisor lists what the customer wants, with no
-    prices. Sales makes priced quotations, prices the Supervisor's drafts, approves
-    them (submit — Super Admin only) and turns an accepted one into a Sales Order. -#}
+    prices. Sales makes priced quotations and prices the Supervisor's drafts. A
+    Supervisor approves the draft, then a Super Admin (submit), which makes the
+    draft Sales Order. -#}
 {%- set is_sup = supervisor is defined and supervisor %}
 
 {%- if is_sup %}
 {{ stat_row([
 	{"label": "Quotations", "value": quotations | length, "sub": "Raised"},
-	{"label": "Drafts", "value": drafts, "sub": "Waiting for Sales to price"},
+	{"label": "Drafts", "value": drafts, "sub": "Not yet approved by a Super Admin"},
 	{"label": "Approved", "value": approved, "sub": "Priced and approved"},
 ]) }}
 {%- else %}
@@ -53,16 +54,21 @@
 				{%- if not is_sup %}
 				<td class="num">{%- if q.unpriced %}<span class="muted">to price</span>{% else %}{{ frappe.utils.fmt_money(q.grand_total, currency=q.currency) }}{% endif %}</td>
 				{%- endif %}
-				<td>{{ status_pill(q.status, q.docstatus) }}</td>
+				<td>{{ status_pill(q.status, q.docstatus) }}
+					{%- if q.docstatus == 0 %}<div class="muted" style="font-size:12px">{{ "Waiting for Super Admin" if q.custom_supervisor_approved_by else "Waiting for Supervisor" }}</div>
+					{%- elif q.draft_order %}<div class="muted" style="font-size:12px">Draft {{ q.draft_order }}</div>{% endif %}</td>
 				<td style="white-space:nowrap">
 					<button type="button" class="btn btn--outline btn--sm" onclick="openDoc('Quotation', '{{ q.name }}')"><i class="fa-solid fa-eye"></i> View</button>
+					{%- if can_supervise and q.docstatus == 0 and not q.custom_supervisor_approved_by %}
+					<button type="button" class="btn btn--primary btn--sm" onclick="supervisorApprove('{{ q.name }}')"><i class="fa-solid fa-check"></i> Supervisor Approve</button>
+					{%- endif %}
 					{%- if not is_sup %}
 					{%- if q.docstatus == 0 %}
 					<button type="button" class="btn btn--outline btn--sm" onclick="priceQuotation('{{ q.name }}')"><i class="fa-solid fa-tag"></i> Price</button>
-					{%- if can_submit and not q.unpriced %}
+					{%- if can_submit and q.custom_supervisor_approved_by and not q.unpriced %}
 					<button type="button" class="btn btn--primary btn--sm" onclick="approveQuotation('{{ q.name }}')"><i class="fa-solid fa-check"></i> Approve</button>
 					{%- endif %}
-					{%- elif q.docstatus == 1 and q.status in ("Open", "Partially Ordered") %}
+					{%- elif q.docstatus == 1 and q.status in ("Open", "Partially Ordered") and not q.draft_order %}
 					<button type="button" class="btn btn--primary btn--sm" onclick="makeOrder('{{ q.name }}')"><i class="fa-solid fa-cart-shopping"></i> Make Order</button>
 					{%- endif %}
 					{%- endif %}
@@ -104,10 +110,14 @@
 {{ filter_script() }}
 <script>
 var VALID_TILL = (function () { var d = new Date(); d.setDate(d.getDate() + 30); return d.toISOString().slice(0, 10); })();
+function supervisorApprove(name) {
+	if (!confirm("Approve quotation " + name + "? It then goes to the Super Admin.")) return;
+	tradingAction("a3_trading_management.api.supervisor_portal.approve_quotation", { name: name }, name + " approved. A Super Admin gives the final approval.");
+}
 {%- if is_sup %}
 function newQuotation() {
 	openNewDoc({
-		title: "New Quotation", subtitle: "What the customer wants and how many. Sales adds the prices and sends it.",
+		title: "New Quotation", subtitle: "What the customer wants and how many. Sales adds the prices.",
 		head: [
 			{ key: "customer", label: "Customer", party: "Customer", required: true, placeholder: "Search customer…" },
 			{ key: "valid_till", label: "Valid till", type: "date", value: VALID_TILL }
@@ -116,14 +126,14 @@ function newQuotation() {
 		validate: function (h, l) { return !h.customer ? "Choose the customer." : (l.length ? null : "Add at least one item."); },
 		build: function (h, l) { return { customer: h.customer, valid_till: h.valid_till || null, items: JSON.stringify(l.map(function (r) { return { item_code: r.item_code, qty: r.qty }; })) }; },
 		method: "a3_trading_management.api.supervisor_portal.create_quotation",
-		onDone: function (r) { alert(r.name + " saved. Sales adds the prices and sends it."); location.reload(); }
+		onDone: function (r) { alert(r.name + " saved. Approve it from the list; Sales adds the prices."); location.reload(); }
 	});
 }
 {%- else %}
 var QAPI = "a3_trading_management.api.selling.";
 function newQuotation() {
 	openNewDoc({
-		title: "New Quotation", subtitle: "A priced offer to the customer. Approve it from the list once saved.",
+		title: "New Quotation", subtitle: "A priced offer to the customer. A Supervisor approves it, then a Super Admin.",
 		head: [
 			{ key: "customer", label: "Customer", party: "Customer", required: true, placeholder: "Search customer…" },
 			{ key: "valid_till", label: "Valid till", type: "date", value: VALID_TILL }
@@ -158,8 +168,8 @@ function savePrices() {
 		.catch(function (e) { err.textContent = SK.err(e); err.style.display = "block"; });
 }
 function approveQuotation(name) {
-	if (!confirm("Approve quotation " + name + "? Once approved it can no longer be edited.")) return;
-	tradingAction(QAPI + "submit_quotation", { name: name }, name + " approved.");
+	if (!confirm("Approve quotation " + name + "? It can no longer be edited, and its Sales Order is made as a draft.")) return;
+	tradingAction(QAPI + "submit_quotation", { name: name }, name + " approved. Its Sales Order is saved as a draft on Sales Orders.");
 }
 function makeOrder(name) {
 	var d = new Date(); d.setDate(d.getDate() + 7);

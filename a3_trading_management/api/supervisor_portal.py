@@ -101,7 +101,7 @@ def create_staff_request(designation, no_of_positions, description=None, reason=
 @frappe.whitelist()
 def list_quotations(limit=100):
 	quotes = rows("Quotation", ["name", "party_name", "customer_name", "transaction_date", "valid_till",
-	                            "status", "docstatus", "owner"],
+	                            "status", "docstatus", "owner", "custom_supervisor_approved_by"],
 	              filters={"quotation_to": "Customer"}, limit=limit, order_by="transaction_date desc, modified desc")
 	items = {}
 	for i in frappe.get_all("Quotation Item", filters={"parent": ["in", [q.name for q in quotes] or [""]]},
@@ -127,6 +127,21 @@ def create_quotation(customer, items, valid_till=None, notes=None):
 	if notes:
 		doc.terms = notes
 	doc.insert()
+	return {"name": doc.name}
+
+
+@frappe.whitelist()
+def approve_quotation(name):
+	"""The first of two approvals; the Super Admin's is the submit (api/submit_guard)."""
+	if frappe.session.user != "Administrator":
+		frappe.only_for("Supervisor")
+	doc = frappe.get_doc("Quotation", name)
+	doc.check_permission("write")
+	if doc.docstatus != 0:
+		frappe.throw(_("Quotation {0} is not a draft").format(name))
+	if not doc.custom_supervisor_approved_by:
+		doc.db_set("custom_supervisor_approved_by", frappe.session.user)
+		doc.add_comment("Comment", _("Approved by Supervisor"))
 	return {"name": doc.name}
 
 
@@ -321,7 +336,9 @@ def _home_counters():
 		  if frappe.db.exists("DocType", "Job Requisition") else []),
 		{"label": "Draft BOMs", "value": frappe.db.count("BOM", {"docstatus": 0}), "sub": "Waiting for the manager",
 		 "route": "/a3-trading/boms"},
-		{"label": "Draft Quotations", "value": frappe.db.count("Quotation", {"docstatus": 0}), "sub": "Waiting for Sales",
+		{"label": "Quotations to Approve", "value": frappe.db.count("Quotation", {
+			"docstatus": 0, "quotation_to": "Customer", "custom_supervisor_approved_by": ["is", "not set"]}),
+		 "sub": "Waiting for the Supervisor",
 		 "route": "/a3-trading/quotations"},
 	]
 	return cards

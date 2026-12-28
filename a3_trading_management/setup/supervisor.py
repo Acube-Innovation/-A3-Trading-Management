@@ -7,7 +7,7 @@ What the Supervisor does, and the access that gives it:
 3.  Quality             create checklists (templates) and submit inspections
 4.  Overtime            enter and submit Employee Overtime (its own doctype)
 5.  Stock               Stock Entry in every warehouse, no warehouse restriction
-6.  Quotation           create a draft; Sales adds the rates and submits it
+6.  Quotation           create and approve a draft; Sales adds the rates, a Super Admin submits it
 7.  Staff request       raise a Job Requisition; HR approves it
 8.  Material Request    create and submit
 9.  Job Card            update and submit production progress
