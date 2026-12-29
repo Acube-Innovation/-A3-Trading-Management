@@ -584,9 +584,12 @@
 			: '<i class="fa-solid fa-arrow-right"></i> Move to ' + esc(o.next_stage);
 		var status = (o.quality || {}).status, inspect = o.stage === "QC" && status !== "Accepted"
 			? '<a class="btn btn--primary" style="width:100%;justify-content:center;margin-top:14px" href="' + inspectUrl(o.name) + '"><i class="fa-solid fa-clipboard-check"></i> ' + (status === "Rejected" ? "Re-inspect" : "Inspect") + ' (QC)</a>' : "";
-		if (inspect && status === "Rejected") return inspect;   // failed: cannot be delivered until it passes
+		// Not for the Supervisor: moving back is a reversal, like a cancel.
+		var back = o.docstatus === 0 && o.stage_index > 0
+			? '<button class="btn btn--outline btn--sm not-sup" style="width:100%;justify-content:center;margin-top:10px" id="back-btn"><i class="fa-solid fa-arrow-left"></i> Move back to ' + esc(o.stages[o.stage_index - 1]) + '</button>' : "";
+		if (inspect && status === "Rejected") return inspect + back;   // failed: cannot be delivered until it passes
 		return inspect + '<textarea class="mfg-note" id="stage-notes" rows="1" placeholder="Transition note (optional)…"></textarea>' +
-			'<button class="btn btn--primary" style="width:100%;justify-content:center;margin-top:10px" id="advance-btn">' + label + '</button>';
+			'<button class="btn btn--primary" style="width:100%;justify-content:center;margin-top:10px" id="advance-btn">' + label + '</button>' + back;
 	}
 
 	// seed !== false => this is a fresh server load, so (re)initialise the editable
@@ -695,6 +698,8 @@
 		wireHistory();
 		var adv = document.getElementById("advance-btn");
 		if (adv) adv.addEventListener("click", advance);
+		var bk = document.getElementById("back-btn");
+		if (bk) bk.addEventListener("click", moveBack);
 		var ps = document.getElementById("post-stock-btn");
 		if (ps) ps.addEventListener("click", function () {
 			ps.disabled = true; ps.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Posting…';
@@ -874,6 +879,18 @@
 			return;
 		}
 		doAdvance(null);
+	}
+	function moveBack() {
+		// Moving back reloads the panel, which would drop unsaved table edits.
+		if (detail.editable && tablesJson() !== seedTables) { saveTables().then(moveBack).catch(function () {}); return; }
+		var reason = prompt("Move " + current + " back from " + detail.stage + " to " + detail.stages[detail.stage_index - 1] + ".\nSheets already cut stay with this work order.\n\nReason:");
+		if (reason === null) return;
+		if (!reason.trim()) { alert("Please give a reason."); return; }
+		var btn = document.getElementById("back-btn");
+		if (btn) btn.disabled = true;
+		callMethod(API + "move_back_stage", { name: current, reason: reason, from_stage: detail.stage })
+			.then(function (o) { renderDetail(o); refresh(true); })
+			.catch(function (e) { alert("Could not move back: " + e.message); if (btn) btn.disabled = false; });
 	}
 	function doAdvance(sheetChoices) {
 		var btn = document.getElementById("advance-btn");
@@ -1455,6 +1472,7 @@
 		}).then(function (created) {
 			var done = itemDone;
 			closeItemModal();
+			if (created.warning) alert("Item created. Please check:\n\n" + created.warning);
 			if (done) done(created);
 		}).catch(function (e) { alert("Could not create the item: " + e.message); })
 			.then(function () { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-check"></i> Create Item'; });

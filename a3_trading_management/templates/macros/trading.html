@@ -739,12 +739,22 @@ function requestDeletion(doctype, name) {
 		var problem = CFG.validate ? CFG.validate(head, lines()) : null;
 		if (problem) { err.textContent = problem; err.style.display = "block"; return; }
 		var b = this; b.disabled = true; b.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving…';
-		call(CFG.method, CFG.build(head, lines())).then(function (r) {
+		function ready() { b.disabled = false; b.innerHTML = '<i class="fa-solid fa-check"></i> Save'; }
+		var args = CFG.build(head, lines());
+		// CFG.warn(args) -> Promise of warnings: the user is asked, never stopped.
+		(CFG.warn ? CFG.warn(args).catch(function () { return []; }) : Promise.resolve([])).then(function (w) {
+			if (w && w.length && !confirm("Please check:\n\n" + w.join("\n\n") + "\n\nSave anyway?")) { ready(); return; }
+			return save(args, ready);
+		});
+	});
+	function save(args, ready) {
+		var err = document.getElementById("td-new-err");
+		return call(CFG.method, args).then(function (r) {
 			// Saved as a draft; only a Super Admin can submit it.
 			if (window.A3_CAN_SUBMIT === false) alert("Saved as draft" + (r && r.name ? " " + r.name : "") + ".\n\nSubmission only for Super Admin: ask a Super Admin to approve it.");
 			if (CFG.onDone) CFG.onDone(r); else location.reload();
-		}).catch(function (e) { err.textContent = errText(e); err.style.display = "block"; b.disabled = false; b.innerHTML = '<i class="fa-solid fa-check"></i> Save'; });
-	});
+		}).catch(function (e) { err.textContent = errText(e); err.style.display = "block"; ready(); });
+	}
 })();
 </script>
 {%- endmacro -%}

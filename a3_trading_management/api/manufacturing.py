@@ -455,6 +455,8 @@ def create_item(item_name, item_code=None, item_group=None, stock_uom=None, is_t
         doc.append("item_defaults", {"company": company, "default_warehouse": default_yard})
     doc.insert()
 
+    from a3_trading_management.api.bill_check import item_warning
+
     if rate:
         price_list = frappe.db.get_value("Price List", {"selling" if trailer else "buying": 1, "enabled": 1},
                                          "name")
@@ -465,7 +467,7 @@ def create_item(item_name, item_code=None, item_group=None, stock_uom=None, is_t
             }).insert(ignore_permissions=True)
     frappe.db.commit()
     return {"name": doc.name, "item_name": doc.item_name, "stock_uom": doc.stock_uom,
-            "valuation_rate": doc.valuation_rate, "is_trailer": trailer}
+            "valuation_rate": doc.valuation_rate, "is_trailer": trailer, "warning": "\n".join(item_warning(doc))}
 
 
 @frappe.whitelist()
@@ -1591,6 +1593,30 @@ def advance_stage(name, notes=None, sheet_choices=None, allow_shortage=0):
     detail = get_work_order(name)
     detail.update(result)
     return detail
+
+
+@frappe.whitelist()
+def move_back_stage(name, reason, from_stage):
+    """Move a work order back one stage (moved on by mistake, or rework). Only
+    before Delivery, which posts the stock. Sheets already cut, or owed, stay on
+    its plan, so moving on again does not cut them twice."""
+    wo = frappe.get_doc("Work Order", name)
+    wo.check_permission("write")
+    cur = wo.custom_production_stage or "Material"
+    if cur != from_stage:
+        # Two clicks, or someone else moved it: never go back two stages.
+        frappe.throw(_("{0} is now at {1}. Reload the page.").format(name, cur))
+    idx = _stage_index(cur)
+    if wo.docstatus != 0 or cur == "Delivery":
+        frappe.throw(_("{0} is finished and its stock is posted; it cannot move back").format(name))
+    if idx == 0:
+        frappe.throw(_("{0} is already at the first stage").format(name))
+    if not (reason or "").strip():
+        frappe.throw(_("Please give a reason for moving back"))
+    _append_stage_log(wo, STAGES[idx - 1], _("Moved back: {0}").format(reason.strip()))
+    wo.custom_production_stage = STAGES[idx - 1]
+    wo.save()
+    return get_work_order(name)
 
 
 def _check_unbatched(wo):

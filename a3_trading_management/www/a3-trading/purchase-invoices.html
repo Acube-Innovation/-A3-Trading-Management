@@ -87,9 +87,12 @@ function approveInv(name, billNo, billDate) {
 	if (billNo === null) return;
 	billDate = prompt("Supplier's invoice date (YYYY-MM-DD):", billDate || "");
 	if (billDate === null) return;
-	if (!confirm("Approve " + name + "? This posts it to the ledger.")) return;
-	tradingAction("a3_trading_management.api.buying.approve_purchase_invoice",
-		{ name: name, bill_no: billNo, bill_date: billDate }, "Invoice approved and posted.");
+	// Warnings are shown, never blocking: a failed check just asks the plain question.
+	tradingCall("a3_trading_management.api.bill_check.check_bill", { name: name }).catch(function () { return []; }).then(function (w) {
+		if (!confirm((w && w.length ? "Please check:\n\n" + w.join("\n\n") + "\n\n" : "") + "Approve " + name + "? This posts it to the ledger.")) return;
+		tradingAction("a3_trading_management.api.buying.approve_purchase_invoice",
+			{ name: name, bill_no: billNo, bill_date: billDate }, "Invoice approved and posted.");
+	});
 }
 function setHold(name, hold) {
 	var reason = hold ? prompt("Put " + name + " on hold — reason?") : "";
@@ -193,6 +196,7 @@ function newPurchaseInvoice() {
 					return { item_code: r.item_code, uom: r.uom, qty: r.qty, rate: r.rate, warehouse: r.warehouse };
 				})) };
 		},
+		warn: function (args) { return tradingCall("a3_trading_management.api.bill_check.check_bill", { items: args.items }); },
 		method: "a3_trading_management.api.buying.create_purchase_invoice"
 	});
 }

@@ -134,7 +134,11 @@ doc_events = {
 			# Cut material (wire, rod): one row, one batch per piece received.
 			"a3_trading_management.api.cut_material.split_receipt_rows",
 		],
-		"validate": "a3_trading_management.integrations.uae_vat.purchase_invoice_validate",
+		"validate": [
+			"a3_trading_management.integrations.uae_vat.purchase_invoice_validate",
+			# Warns only: a rate far from the usual one, or a pack counted as 1.
+			"a3_trading_management.api.bill_check.purchase_invoice_validate",
+		],
 		# A bill with no supplier invoice no, a repeated one, or stock that was never received.
 		"before_submit": "a3_trading_management.integrations.uae_vat.purchase_invoice_before_submit",
 		# The average purchase rate per piece, and every BOM costed from it.
@@ -149,7 +153,10 @@ doc_events = {
 	"Item": {
 		"before_naming": "a3_trading_management.integrations.item.before_naming",
 		# Is Zero Rated / Is Exempt only change the VAT charged via an Item Tax Template.
-		"validate": "a3_trading_management.integrations.uae_vat.item_validate",
+		"validate": [
+			"a3_trading_management.integrations.uae_vat.item_validate",
+			"a3_trading_management.api.bill_check.item_validate",
+		],
 	},
 	# Phase 2: serials are minted from Work Order events so that a work order raised
 	# from the Desk, an import or the portal all behave the same way.
