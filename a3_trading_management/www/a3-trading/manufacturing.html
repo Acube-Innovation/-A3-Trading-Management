@@ -1,5 +1,6 @@
 {% extends "templates/workshop_base.html" %}
 {% from "templates/macros/workshop.html" import field %}
+{% from "templates/macros/trading.html" import full_sheets_js %}
 
 {% block page_content %}
 
@@ -239,16 +240,18 @@
 			<button type="button" class="modal__close" data-cut-close><i class="fa-solid fa-xmark"></i></button></div>
 		<div class="modal__body">
 			<div class="form-grid">
-				<div class="field"><label>Cut Shape</label><select id="cut-shape"></select></div>
-				<div class="field"><label>Pieces (this work order)</label><input id="cut-pieces" type="number" min="1" step="1" value="1"></div>
+				<div class="field" style="grid-column:1/-1"><label for="cut-mode">Use as</label><select id="cut-mode"><option value="cut">Cut size</option><option value="full">Full sheets</option></select></div>
+				<div class="field" id="cut-sheets-f" style="display:none"><label for="cut-sheets">Number of sheets <span class="req">*</span></label><input id="cut-sheets" type="number" min="0" step="any" placeholder="e.g. 10.5"></div>
+				<div class="field" data-cut-only><label>Cut Shape</label><select id="cut-shape"></select></div>
+				<div class="field" data-cut-only><label>Pieces (this work order)</label><input id="cut-pieces" type="number" min="1" step="1" value="1"></div>
 			</div>
-			<div class="form-grid" id="cut-dims" style="margin-top:10px"></div>
-			<div class="muted" id="cut-hint" style="font-size:12px;margin-top:6px"></div>
+			<div class="form-grid" data-cut-only id="cut-dims" style="margin-top:10px"></div>
+			<div class="muted" data-cut-only id="cut-hint" style="font-size:12px;margin-top:6px"></div>
 			<div style="display:flex;gap:14px;align-items:center;margin-top:12px">
 				<div id="cut-svg"></div>
 				<div style="font-size:13px;line-height:1.6">
 					<div>Cut as: <b id="cut-box">—</b></div>
-					<div>Charged per piece: <b id="cut-area">0</b> cm²</div>
+					<div data-cut-only>Charged per piece: <b id="cut-area">0</b> cm²</div>
 					<div>Quantity: <b id="cut-total">0</b> cm²</div>
 				</div>
 			</div>
@@ -306,6 +309,7 @@
 </style>
 
 <script>window.csrf_token = "{{ frappe.session.csrf_token }}";</script>
+{{ full_sheets_js() }}
 {% raw %}
 <script>
 (function () {
@@ -333,6 +337,10 @@
 		r.uoms = (info && info.uoms) || [{ uom: r.uom, conversion_factor: 1 }];
 		if (info && info.stock_uom) r.uom = info.stock_uom;
 		if (!r.uoms.some(function (u) { return u.uom === r.uom_in; })) { r.uom_in = r.uom; r.cf = 1; }
+		if (r.is_sheet) {   // whole sheets show in Nos, a cut piece by its area
+			var u = r.cut && fullSheetUnit(info, r.cut.l, r.cut.w);
+			r.uom_in = u ? u.uom : r.uom; r.cf = u ? Number(u.conversion_factor) : 1;
+		}
 	}
 	var LABOUR = [];                 // active employees, for the Labour dropdowns (loaded at boot)
 
@@ -498,12 +506,12 @@
 					(r.is_sheet ? '<button type="button" class="mfg-row-x" data-rm-cut="' + i + '" title="Cut size"><i class="fa-solid fa-scissors"></i></button>' : "") + "</div>" +
 					(r.is_sheet ? '<div class="muted" style="font-size:11.5px;margin-top:3px' + (r.cut || r.cut_note ? "" : ";color:#b3261e") + '">' +
 						(r.cut ? esc(cutLabel(r.cut)) : r.cut_note ? "✂ " + esc(r.cut_note) : "✂ Set the cut size") + "</div>" : "") + '</td>' +
-				'<td style="width:170px"><div style="display:flex;gap:4px"><input class="cell-inp" style="min-width:60px" type="number" step="any" data-rm="qty" data-i="' + i + '" value="' + round6((r.qty || 0) / cfOf(r)) + '"' + (r.is_sheet ? ' readonly title="Comes from the cut size"' : "") + '>' +
+				'<td style="width:170px"><div style="display:flex;gap:4px"><input class="cell-inp" style="min-width:60px" type="number" step="any" data-rm="qty" data-i="' + i + '" value="' + (r.is_sheet && cfOf(r) !== 1 ? r.cut.pieces : round6((r.qty || 0) / cfOf(r))) + '"' + (r.is_sheet ? ' readonly title="Comes from the cut size"' : "") + '>' +
 					((r.uoms || []).length > 1 && !r.is_sheet
 						? '<select class="cell-inp" style="width:auto;max-width:105px" data-rm-uom="' + i + '">' + r.uoms.map(function (u) {
 							return '<option value="' + esc(u.uom) + '"' + (u.uom === (r.uom_in || r.uom) ? " selected" : "") + ">" + esc(u.uom) + "</option>";
 						}).join("") + "</select>"
-						: '<span class="muted" style="font-size:12px;align-self:center;white-space:nowrap">' + esc(unitShort(r.uom)) + "</span>") + "</div>" +
+						: '<span class="muted" style="font-size:12px;align-self:center;white-space:nowrap">' + esc(unitShort(r.uom_in || r.uom)) + "</span>") + "</div>" +
 					'<div class="muted" style="font-size:11px;margin-top:2px" data-rm-stock="' + i + '">' + stockLine(r) + "</div>" + '</td>' +
 				'<td' + PRICE + ' style="width:110px"><input class="cell-inp" type="number" step="any" data-rm="rate" data-i="' + i + '" value="' + Math.round((r.rate || 0) * cfOf(r) * 1e4) / 1e4 + '">' +
 					'<div class="muted" style="font-size:11px;margin-top:2px">per ' + esc(unitShort(r.uom_in || r.uom || "")) + "</div></td>" +
@@ -930,7 +938,7 @@
 
 	// ---- cut size of a sheet row ------------------------------------------
 	var SHEET_API = "a3_trading_management.api.sheet_cut.", SHAPES = [], SHAPES_READY = null, INFO = {};
-	var cutModal = document.getElementById("cut-modal"), CUT_I = null, CUT_BOX = null, CUT_SEQ = 0, CUT_T = null;
+	var cutModal = document.getElementById("cut-modal"), CUT_I = null, CUT_INFO = {}, CUT_BOX = null, CUT_SEQ = 0, CUT_T = null;
 	function byId(id) { return document.getElementById(id); }
 	function itemInfo(code) {
 		if (!INFO[code]) INFO[code] = callMethod(API + "get_item_uoms", { item: code }).catch(function () { delete INFO[code]; return {}; });
@@ -977,6 +985,12 @@
 		}
 		show(0, 0); byId("cut-info").textContent = "";
 		clearTimeout(CUT_T);
+		if (byId("cut-mode").value === "full") {
+			var cuts = fullSheetCuts(Number(byId("cut-sheets").value), CUT_INFO.sheet_length, CUT_INFO.sheet_width);
+			byId("cut-box").textContent = fullSheetText(cuts);
+			byId("cut-total").textContent = fullSheetArea(cuts).toLocaleString();
+			return;
+		}
 		if (!full) return;
 		CUT_T = setTimeout(function () {
 			callMethod(SHEET_API + "get_sheet_info", { item: r.item_code, warehouse: r.source_warehouse || "", shape: c.shape, dims: c.dims }).then(function (x) {
@@ -993,7 +1007,8 @@
 	function openCut(i) {
 		CUT_I = i; var r = editRM[i];
 		Promise.all([loadShapes(), itemInfo(r.item_code)]).then(function (res) {
-			var info = res[1] || {}, c = r.cut || {};
+			var info = CUT_INFO = res[1] || {}, c = r.cut || {};
+			cutMode("cut"); byId("cut-sheets").value = "";
 			byId("cut-sub").textContent = (r.item_name || r.item_code) + (info.sheet_length ? " · full sheet " + info.sheet_length + "×" + info.sheet_width + " cm" : "");
 			byId("cut-shape").value = c.shape && shapeOf(c.shape) ? c.shape : (SHAPES[0] || {}).name || "";
 			byId("cut-pieces").value = c.pieces || 1;
@@ -1007,15 +1022,30 @@
 	cutModal.querySelectorAll("[data-cut-close]").forEach(function (b) { b.addEventListener("click", closeCut); });
 	byId("cut-shape").addEventListener("change", function () { renderDims({}); cutUpdate(); });
 	byId("cut-pieces").addEventListener("input", cutUpdate);
+	byId("cut-sheets").addEventListener("input", cutUpdate);
+	byId("cut-mode").addEventListener("change", function () { cutMode(this.value); cutUpdate(); });
 	byId("cut-ok").addEventListener("click", function () {
 		var c = cutRead(), err = byId("cut-err");
 		function fail(m) { err.textContent = m; err.style.display = "block"; }
+		if (byId("cut-mode").value === "full") {
+			var cuts = fullSheetCuts(Number(byId("cut-sheets").value), CUT_INFO.sheet_length, CUT_INFO.sheet_width);
+			if (!cuts.length) return fail("Give the number of sheets. If it is given, set the full sheet size on the item.");
+			// A part sheet is another size, so it gets its own row.
+			var rows = cuts.map(function (x) {
+				return Object.assign({}, editRM[CUT_I], { cut: x, cut_note: "", qty: Math.round(x.l * x.w * x.pieces * 10000) / 10000 });
+			});
+			rows.forEach(function (x) { setUnits(x, CUT_INFO); });
+			editRM.splice.apply(editRM, [CUT_I, 1].concat(rows));
+			closeCut(); rerenderTables();
+			return;
+		}
 		if (!c.shape) return fail("Choose a cut shape.");
 		if (!(CUT_BOX && CUT_BOX.seq === CUT_SEQ)) return fail("Give every size in cm, and wait for the cut size to show.");
 		if (!CUT_BOX.fits) return fail("That is bigger than a full sheet.");
 		var r = editRM[CUT_I];
 		r.cut = { shape: c.shape, dims: c.dims, l: CUT_BOX.l, w: CUT_BOX.w, pieces: c.pieces }; r.cut_note = "";
 		r.qty = Math.round(CUT_BOX.l * CUT_BOX.w * c.pieces * 10000) / 10000;
+		setUnits(r, CUT_INFO);
 		closeCut(); rerenderTables();
 	});
 

@@ -584,7 +584,7 @@ def _conversion_factor(item_code, uom):
 def _sheet_cut_fields(r, stock_uom):
     """A sheet row carries its cut shape and sizes; the shape's formulas give the
     rectangle it is cut and charged as, and the row qty is that area times the
-    pieces, in the stock unit (cm2)."""
+    pieces, in the stock unit (cm2). Whole sheets are counted in Nos instead."""
     from a3_trading_management.api.sheet_cut import _dims, is_sheet_item, legacy_dims, shape_box
 
     if not is_sheet_item(r["item_code"]):
@@ -595,10 +595,15 @@ def _sheet_cut_fields(r, stock_uom):
         frappe.throw(_("{0} is a sheet: set the size to cut with the scissors on its row").format(r["item_code"]))
     l, w = shape_box(shape, dims)
     pieces = max(1, cint(r.get("cut_pieces")) or 1)
+    qty, uom, factor = l * w * pieces, stock_uom, 1
+    for u in frappe.get_cached_doc("Item", r["item_code"]).uoms:
+        if u.uom != stock_uom and abs(flt(u.conversion_factor) - l * w) < 1:
+            qty, uom, factor = pieces, u.uom, flt(u.conversion_factor)
+            break
     return {
         "custom_cut_shape": shape, "custom_cut_dims": json.dumps(dims), "custom_cut_length_cm": l,
         "custom_cut_width_cm": w, "custom_cut_pieces": pieces,
-        "qty": l * w * pieces, "uom": stock_uom, "conversion_factor": 1,
+        "qty": qty, "uom": uom, "conversion_factor": factor,
     }
 
 
@@ -1357,6 +1362,10 @@ def update_work_order_tables(name, required_items=None, operations=None):
         def sheet_rows():
             return sorted((d.item_code, flt(d.required_qty, 2)) for d in wo.required_items if is_sheet_item(d.item_code))
 
+        def same_sheets(a, b):
+            # Nos x its rounded factor is a hair off length x width.
+            return len(a) == len(b) and all(x[0] == y[0] and abs(x[1] - y[1]) < 1 for x, y in zip(a, b))
+
         before_sheets = sheet_rows()
         wo.set("required_items", [])
         for r in rows:
@@ -1392,7 +1401,7 @@ def update_work_order_tables(name, required_items=None, operations=None):
             )
 
         pd_now = plan_doc(wo.get("custom_sheet_plan"))
-        if (pd_now["cut"] or pd_now["pending"]) and sheet_rows() != before_sheets:
+        if (pd_now["cut"] or pd_now["pending"]) and not same_sheets(sheet_rows(), before_sheets):
             frappe.throw(_("The sheet pieces for this work order are already cut, so its sheet rows "
                            "can no longer change."), title=_("Sheet material"))
 

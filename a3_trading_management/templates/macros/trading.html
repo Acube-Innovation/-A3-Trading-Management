@@ -118,6 +118,35 @@ function tradingAction(method, args, okMsg) {
 </script>
 {%- endmacro -%}
 
+{#- Cut size window, "Full sheets": the pieces 10.5 sheets are used as. -#}
+{%- macro full_sheets_js() -%}
+<script>
+// 10.5 sheets = 10 pieces of a full sheet + 1 piece of half its length.
+function fullSheetCuts(n, length, width) {
+	var whole = Math.floor(n + 1e-6), part = Math.round(length * (n - whole) * 1000) / 1000, out = [];
+	function add(l, pieces) { out.push({ shape: "Rectangle", dims: { length: l, width: width }, l: l, w: width, pieces: pieces }); }
+	if (!(n > 0 && length > 0 && width > 0)) return out;
+	if (whole) add(length, whole);
+	if (part > 0) add(part, 1);
+	return out;
+}
+// The unit (Nos) a cut of a whole sheet is counted in; null for a part of one.
+function fullSheetUnit(info, l, w) {
+	return ((info && info.uoms) || []).filter(function (u) { return u.uom !== info.stock_uom && Math.abs(u.conversion_factor - l * w) < 1; })[0] || null;
+}
+function fullSheetText(cuts) {
+	return cuts.map(function (c) { return c.pieces + " × (" + c.l + " × " + c.w + " cm)"; }).join(" + ") || "—";
+}
+function fullSheetArea(cuts) { return cuts.reduce(function (t, c) { return t + c.l * c.w * c.pieces; }, 0); }
+function cutMode(mode) {
+	var full = mode === "full";
+	document.getElementById("cut-mode").value = mode;
+	document.getElementById("cut-sheets-f").style.display = full ? "" : "none";
+	document.querySelectorAll("#cut-modal [data-cut-only]").forEach(function (el) { el.style.display = full ? "none" : ""; });
+}
+</script>
+{%- endmacro -%}
+
 {#- Small helpers for the Supervisor's own screens (overtime, staff requests, stock
     moves): open/close a .modal-overlay, a search-as-you-type picker, and a readable
     error from a failed call. Needs call_method_js(). -#}
