@@ -22,6 +22,8 @@ def run(item, sheet):
 	         "cut_pieces": n} for l, w, n in want]
 	try:
 		with patch.object(frappe.db, "commit"):
+			draft = frappe.get_doc("BOM", manufacturing.save_bom(item, rows)["name"])
+			assert all(r.amount > 0 for r in draft.items), "a draft must cost its Nos row too (is the sheet priced?)"
 			bom = frappe.get_doc("BOM", manufacturing.save_bom(item, rows, submit=1, set_default=0)["name"])
 			assert [(r.custom_cut_length_cm, r.custom_cut_width_cm, r.custom_cut_pieces) for r in bom.items] == want
 			assert [(r.qty, r.uom) for r in bom.items] == [(10, "Nos"), (flt(half * width, 4), bom.items[1].stock_uom)], [(r.qty, r.uom) for r in bom.items]

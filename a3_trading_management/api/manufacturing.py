@@ -651,6 +651,7 @@ def save_bom(item, items, operations=None, quantity=1, name=None, submit=0, set_
         uom = (r.get("uom") or "").strip() or stock_uom
         row = {
             "item_code": r["item_code"], "qty": flt(r["qty"]), "uom": uom,
+            "stock_uom": stock_uom,  # without it the first save prices a Nos row at 0
             "conversion_factor": 1 if uom == stock_uom else _conversion_factor(r["item_code"], uom),
         }
         row.update(_sheet_cut_fields(r, stock_uom))
