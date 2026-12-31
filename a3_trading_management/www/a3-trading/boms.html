@@ -8,7 +8,7 @@
     until the manager approves it; no costs reach the Supervisor's page. -#}
 
 {{ stat_row([
-	{"label": "BOMs", "value": boms | length, "sub": "Drafts and approved"},
+	{"label": "BOMs", "value": page_count, "sub": "Drafts and approved"},
 	{"label": "Drafts", "value": drafts, "sub": "Waiting for the manager"},
 	{"label": "Approved", "value": approved, "sub": "Usable on work orders"},
 ]) }}
@@ -21,7 +21,7 @@
 </div>
 
 {{ filter_bar("Search BOM or item…", [
-	{"key": "status", "label": "All", "options": ["Draft", "Approved"]}
+	{"key": "status", "label": "All", "options": ["Draft", "Approved", "Inactive"]}
 ]) }}
 
 <div class="card"><div class="card__body" style="overflow-x:auto">
@@ -31,12 +31,12 @@
 		<tbody>
 		{%- for b in boms %}
 			{%- set st = "Approved" if b.docstatus == 1 else "Draft" %}
-			<tr data-hay="{{ (b.name ~ ' ' ~ (b.item or '') ~ ' ' ~ (b.item_name or '')) | lower }}" data-status="{{ st }}">
+			<tr data-hay="{{ (b.name ~ ' ' ~ (b.item or '') ~ ' ' ~ (b.item_name or '')) | lower }}" data-status="{{ "Inactive" if b.inactive else st }}"{% if b.inactive %} data-only-filtered="status"{% endif %}>
 				<td><b>{{ b.name }}</b></td>
 				<td>{{ b.item_name }}<div class="muted" style="font-size:11px">{{ b.item }}</div></td>
 				<td class="num">{{ "%g" | format(b.quantity or 1) }}</td>
 				<td class="num price">{% if not supervisor %}{{ "{:,.2f}".format(b.total_cost or 0) }}{% endif %}</td>
-				<td><span class="pill {{ 'pill--ok' if b.docstatus == 1 else 'pill--draft' }}">{{ st }}{% if b.docstatus == 1 and not b.is_active %} · inactive{% endif %}</span></td>
+				<td><span class="pill {{ 'pill--ok' if b.docstatus == 1 else 'pill--draft' }}">{{ st }}{% if b.inactive %} · inactive{% endif %}</span></td>
 				<td>{{ "Yes" if b.is_default else "—" }}</td>
 				<td style="white-space:nowrap">
 					<button class="btn btn--outline btn--sm" onclick="openForm('{{ b.name }}')">{{ "Edit" if b.docstatus == 0 else "Open" }}</button>
@@ -121,7 +121,7 @@ var API = "a3_trading_management.api.supervisor_portal.";
 var MFG = "a3_trading_management.api.manufacturing.";
 var OPS = {{ operations | tojson }};
 var HOUR_RATES = {{ hour_rates | tojson }};
-var BOMS = [{%- for b in boms %}{{ {"name": b.name, "item": b.item, "item_name": b.item_name, "docstatus": b.docstatus} | tojson }}{{ "," if not loop.last }}{%- endfor %}];
+var BOMS = [{%- for b in boms if not b.inactive %}{{ {"name": b.name, "item": b.item, "item_name": b.item_name, "docstatus": b.docstatus} | tojson }}{{ "," if not loop.last }}{%- endfor %}];
 var CAN_SUBMIT = {{ "true" if can_submit else "false" }};
 var CURRENT = null;   // the BOM open in the form, null for a new one
 var NEW_BOM = {{ new_bom | tojson }}, BOM_RETURN = {{ bom_return | tojson }};
@@ -398,22 +398,26 @@ function footer(b) {
 			: '<button type="button" class="btn btn--primary" onclick="save(0)"><i class="fa-solid fa-check"></i> Save for approval</button>';
 	} else {
 		f += '<a class="btn btn--outline" href="/a3-trading/stock-moves?repack_bom=' + encodeURIComponent(b.name) + '"><i class="fa-solid fa-boxes-packing"></i> Repack</a>';
-		f += '<button type="button" class="btn btn--outline" onclick="openForm(\'' + b.name + '\', true)"><i class="fa-regular fa-copy"></i> Copy as new version</button>';
+		f += '<button type="button" class="btn btn--outline" onclick="openForm(\'' + b.name + '\', true, true)"><i class="fa-regular fa-copy"></i> Copy as new version</button>';
 		if (CAN_SUBMIT && !b.is_default) f += '<button type="button" class="btn btn--primary" onclick="makeDefault(\'' + b.name + '\')"><i class="fa-solid fa-star"></i> Set as default</button>';
 	}
 	byId("bf-foot").innerHTML = f;
 }
-function fill(b, asCopy) {
-	var it = byId("bf-item"); it.value = b.item_name || b.item; it.dataset.value = b.item;
+// A copy brings the materials, operations and the quantity they are for. The item
+// stays as chosen, except for a new version of the same item (sameItem).
+function fill(b, asCopy, sameItem) {
+	var it = byId("bf-item");
+	if (!asCopy || sameItem) { it.value = b.item_name || b.item; it.dataset.value = b.item; }
 	byId("bf-qty").value = b.quantity || 1;
 	byId("bf-items").innerHTML = ""; byId("bf-ops").innerHTML = "";
 	b.items.forEach(function (r) { addItem(r); });
 	b.operations.forEach(function (o) { addOp(o); });
 	if (!b.items.length) addItem();
 	recalc();
-	if (asCopy) byId("bf-sub").textContent = "Copied from " + b.name + ". Saved as a new BOM; change the item to use it for another build.";
+	if (asCopy) byId("bf-sub").textContent = "Copied from " + b.name + ". " + (sameItem ? "Saved as a new version for the same item." :
+		it.dataset.value ? "The item was not changed." : "Pick the item this BOM builds.");
 }
-function openForm(name, asCopy) {
+function openForm(name, asCopy, sameItem) {
 	CURRENT = null; showErr("");
 	byId("bf-title").textContent = asCopy ? "New BOM (copy)" : (name || "New BOM");
 	byId("bf-sub").textContent = name ? "Loading…" : "The materials and operations for one build.";
@@ -428,7 +432,7 @@ function openForm(name, asCopy) {
 			byId("bf-sub").textContent = (b.item_name || b.item) + (b.docstatus ? " · approved" + (b.is_default ? " · default" : "") : " · draft") +
 				(b.docstatus ? ". Approved BOMs cannot be changed; copy to make a new version." : "");
 		}
-		fill(b, asCopy);
+		fill(b, asCopy, sameItem);
 		setEditable(asCopy || b.docstatus === 0);
 		if (b.docstatus === 1 && !asCopy) byId("bf-cost-note").textContent = "Cost as ERPNext worked it out when the BOM was approved.";
 		footer(asCopy ? null : b);

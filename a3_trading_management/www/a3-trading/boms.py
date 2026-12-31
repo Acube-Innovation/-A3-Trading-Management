@@ -15,6 +15,10 @@ def get_context(context):
 	from a3_trading_management.api.supervisor_portal import list_boms, list_operations
 
 	context.boms = list_boms()
+	# Old versions stay for the work orders built from them; the list hides them
+	# until the Inactive filter is chosen.
+	for b in context.boms:
+		b.inactive = b.docstatus == 1 and not b.is_active
 	context.operations = list_operations()
 	context.can_submit = bool(frappe.has_permission("BOM", "submit"))
 	# The Supervisor sees no costs: not hidden on the page, never sent to it.
@@ -34,7 +38,7 @@ def get_context(context):
 	back = frappe.form_dict.get("return") or ""
 	context.bom_return = back if back.startswith("/a3-trading/") else ""
 	context.drafts = len([b for b in context.boms if b.docstatus == 0])
-	context.approved = len([b for b in context.boms if b.docstatus == 1])
-	context.page_count = len(context.boms)
+	context.approved = len([b for b in context.boms if b.docstatus == 1 and not b.inactive])
+	context.page_count = context.drafts + context.approved
 	context.page_count_label = "BOMs"
 	return context

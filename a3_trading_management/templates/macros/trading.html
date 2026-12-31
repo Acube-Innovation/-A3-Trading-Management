@@ -37,7 +37,8 @@
 {%- endmacro -%}
 
 {#- Client-side filtering over the server-rendered rows: each <tr> carries a
-    data-hay haystack and whatever data-<key> the filter selects read. -#}
+    data-hay haystack and whatever data-<key> the filter selects read. A row with
+    data-only-filtered="<key>" shows only when that select is set to its value. -#}
 {%- macro filter_script() -%}
 <script>
 (function () {
@@ -54,7 +55,7 @@
 			if (ok) {
 				for (var i = 0; i < selects.length; i++) {
 					var s = selects[i];
-					if (s.value && tr.dataset[s.dataset.key] !== s.value) { ok = false; break; }
+					if (s.value ? tr.dataset[s.dataset.key] !== s.value : tr.dataset.onlyFiltered === s.dataset.key) { ok = false; break; }
 				}
 			}
 			tr.style.display = ok ? "" : "none";
